@@ -12,5 +12,13 @@
     "9": "Scroll"
   },
   "show_gesture_scroll": true,
-  "duration": 1.0
+  "duration": 1.0,
+  "hints": {
+    "0": [["M1", "左クリック"], ["M2", "右クリック"]],
+    "1": [["M1", "コピー"], ["M2", "ペースト"]]
+  },
+  "hint_style": "tactical",
+  "hint_opacity": 0.6,
+  "hint_blur": true,
+  "hint_position": "bottom-right"
 }
