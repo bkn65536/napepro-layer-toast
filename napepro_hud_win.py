@@ -1,0 +1,299 @@
+"""
+Nape Pro Layer Toast: Windows のヒント窓（簡易描画）
+
+今いるレイヤーのボタン割り当てを、画面右端に表示し続ける。
+見た目は layers.json の hint_style で選ぶ（tactical / sumi / cyber / plain）。
+
+    hud = HintHUD(root, cfg)
+    hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
+    hud.set_layer(None)     # 消す
+    hud.apply_config(cfg)   # 設定を差し替えて描き直す
+
+tkinter の Canvas で描くため、macOS 版より簡素になる:
+  - 左へ溶ける帯は単色の帯になる
+  - 発光、背景のぼかし、文字の傾き、滑り込みの動きはない
+  - 窓全体が同じ薄さになる（hint_opacity は文字にも効く）
+"""
+from __future__ import annotations
+
+import tkinter as tk
+import unicodedata
+from tkinter import font as tkfont
+
+from napepro_common import hex_to_rgb, hint_view
+
+CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
+PAPER = "#F4F2EC"
+
+COND = "Bahnschrift Condensed"
+ALT = "Bahnschrift"
+SANS = "Yu Gothic UI"
+MINCHO = "Yu Mincho"
+
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+SPI_GETWORKAREA = 0x0030
+
+
+def mix(color, base, amount):
+    """base の上に color を amount（0〜1）の濃さで重ねた色"""
+    c, b = hex_to_rgb(color), hex_to_rgb(base)
+    return "#" + "".join(f"{round((cv * amount + bv * (1 - amount)) * 255):02X}" for cv, bv in zip(c, b))
+
+
+def work_area(root):
+    """タスクバーを除いた作業領域 (left, top, right, bottom)"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight() - 48
+
+
+class HintHUD:
+    def __init__(self, root, cfg):
+        self.root = root
+        self.cfg = cfg
+        self.layer = None
+        self._fonts = {}
+        self.win = tk.Toplevel(root)
+        self.win.withdraw()
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self._set_attribute("-transparentcolor", CHROMA)
+        self.canvas = tk.Canvas(self.win, highlightthickness=0, bd=0, bg=CHROMA)
+        self.canvas.pack(fill="both", expand=True)
+        self._painters = {"tactical": self._paint_tactical, "sumi": self._paint_sumi,
+                          "cyber": self._paint_cyber, "plain": self._paint_plain}
+
+    # ---- 公開
+
+    def apply_config(self, cfg):
+        self.cfg = cfg
+        self._refresh()
+
+    def set_layer(self, layer):
+        self.layer = layer
+        self._refresh()
+
+    # ---- 内部
+
+    def _refresh(self):
+        view = hint_view(self.cfg, self.layer)
+        if view is None:
+            self.win.withdraw()
+            return
+        self.canvas.delete("all")
+        w, h, margin_x, margin_y = self._painters[self.cfg.hint_style](view)
+        w, h = int(round(w)), int(round(h))
+        left, top, right, bottom = work_area(self.root)
+        x = right - margin_x - w
+        y = top + margin_y if self.cfg.hint_position == "top-right" else bottom - margin_y - h
+        self.canvas.config(width=w, height=h)
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self._set_attribute("-alpha", self.cfg.hint_opacity)
+        self.win.deiconify()
+        self.win.lift()
+        self._make_click_through()
+
+    def _set_attribute(self, name, value):
+        try:
+            self.win.attributes(name, value)
+        except tk.TclError:
+            pass    # その属性がない環境では何もしない
+
+    def _make_click_through(self):
+        """マウス操作を下の窓へ通し、フォーカスも奪わないようにする"""
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.GetParent.restype = ctypes.c_void_p
+            user32.GetParent.argtypes = [ctypes.c_void_p]
+            user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            hwnd = user32.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE,
+                                  style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        except Exception:
+            pass    # 失敗しても表示は続ける（その場合は窓の上をクリックできない）
+
+    def _font(self, family, px, bold=True):
+        key = (family, px, bold)
+        if key not in self._fonts:
+            self._fonts[key] = tkfont.Font(root=self.root, family=family, size=-px,
+                                           weight="bold" if bold else "normal")
+        return self._fonts[key]
+
+    def _rows(self, view, key_font, act_font, key_h, key_min_w, key_pad, row_gap, col_gap):
+        """行（キー + 機能名）の寸法: (各キーの幅, キー列の幅, 全体の幅, 全体の高さ)"""
+        key_ws = [max(key_min_w, key_font.measure(key) + 2 * key_pad) for key, _ in view.rows]
+        col1 = max(key_ws)
+        col2 = max(act_font.measure(act) for _, act in view.rows)
+        n = len(view.rows)
+        return key_ws, col1, col1 + col_gap + col2, n * key_h + (n - 1) * row_gap
+
+    def _baseline_text(self, x, baseline, text, font, fill):
+        """左端 x、ベースライン位置を指定して文字を置く"""
+        self.canvas.create_text(x, baseline + font.metrics("descent"), text=text, font=font, fill=fill, anchor="sw")
+
+    # ---- plain: 暗い箱 + 色面のキー
+
+    def _paint_plain(self, view):
+        c = self.canvas
+        pad_t, pad_r, pad_b, pad_l = 12, 18, 14, 14
+        key_h, row_gap, col_gap = 23, 7, 10
+        key_font, act_font, name_font = self._font(ALT, 13), self._font(SANS, 14, bold=False), self._font(SANS, 13)
+        key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 32, 7, row_gap, col_gap)
+        w = pad_l + max(rows_w, name_font.measure(view.name) + 1) + pad_r
+        rows_y = pad_t + 13 + 10
+        h = rows_y + rows_h + pad_b
+        c.create_rectangle(0, 0, w, h, fill="#1E2226", outline="")
+        c.create_text(pad_l + 1, pad_t + 6, text=view.name, font=name_font, fill="#DDE1E4", anchor="w")
+        for i, (key, act) in enumerate(view.rows):
+            y = rows_y + i * (key_h + row_gap)
+            kw = key_ws[i]
+            c.create_rectangle(pad_l, y, pad_l + kw, y + key_h, fill=view.color, outline="")
+            c.create_rectangle(pad_l, y + key_h - 2, pad_l + kw, y + key_h, fill=mix("#000000", view.color, 0.2), outline="")
+            c.create_text(pad_l + kw / 2, y + key_h / 2, text=key, font=key_font, fill="#1E2226")
+            c.create_text(pad_l + col1 + col_gap, y + key_h / 2, text=act, font=act_font, fill=PAPER, anchor="w")
+        return w, h, 24, 24
+
+    # ---- tactical: 暗い帯 + 大きい番号 + 角を落としたキー
+
+    def _paint_tactical(self, view):
+        c = self.canvas
+        bg = "#090D11"
+        pad_t, pad_r, pad_b, pad_l = 14, 34, 16, 24
+        head_h, key_h, row_gap, col_gap = 37, 22, 6, 12
+        num_font, name_font = self._font(COND, 50), self._font(COND, 18)
+        key_font, act_font = self._font(COND, 16), self._font(SANS, 14)
+        key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 40, 8, row_gap, col_gap)
+        name = view.name.upper()
+        num_w = num_font.measure(view.number)
+        inner_w = max(num_w + 10 + name_font.measure(name) + 28, rows_w)
+        w = pad_l + inner_w + pad_r
+        rows_y = pad_t + head_h + 11
+        h = rows_y + rows_h + pad_b
+        c.create_rectangle(0, 0, w, h, fill=bg, outline="")
+        c.create_rectangle(w - 5, 0, w, h, fill=view.color, outline="")
+        head_bottom = pad_t + head_h
+        self._baseline_text(pad_l, head_bottom, view.number, num_font, view.color)
+        name_x = pad_l + num_w + 10
+        self._baseline_text(name_x, head_bottom - 7, name, name_font, PAPER)
+        c.create_rectangle(name_x, head_bottom - 1, pad_l + inner_w, head_bottom, fill=mix("#FFFFFF", bg, 0.5), outline="")
+        for i, (key, act) in enumerate(view.rows):
+            y = rows_y + i * (key_h + row_gap)
+            kw = key_ws[i]
+            c.create_polygon(pad_l + 6, y, pad_l + kw, y, pad_l + kw, y + key_h, pad_l, y + key_h, pad_l, y + 6,
+                             fill=view.color, outline="")
+            c.create_text(pad_l + kw / 2, y + key_h / 2 + 1, text=key, font=key_font, fill="#0A0E12")
+            c.create_text(pad_l + col1 + col_gap, y + key_h / 2, text=act, font=act_font, fill=PAPER, anchor="w")
+        return w, h, 0, 30
+
+    # ---- sumi: 暗い帯 + 金の線 + 縦書きの短冊 + 輪のキー
+
+    def _paint_sumi(self, view):
+        c = self.canvas
+        bg, gold, ivory, ink = "#0F0C09", "#C8A45A", "#F3EBDA", "#17120C"
+        pad_t, pad_b, pad_l = 16, 18, 24
+        banner_w, banner_right, banner_gap = 27, 26, 18
+        key_h, row_gap, col_gap = 28, 8, 12
+        key_font, act_font, banner_font = self._font(MINCHO, 13), self._font(MINCHO, 15), self._font(MINCHO, 15)
+        key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 28, 7, row_gap, col_gap)
+
+        # 短冊の文字: 全角は正立で1字ずつ、半角の連なりは時計回りに倒す
+        items = [("up", ch, 18) for ch in view.daiji] + [("gap", "", 9)]
+        run = ""
+        for ch in view.name + "\0":
+            wide = ch != "\0" and unicodedata.east_asian_width(ch) in ("W", "F")
+            if run and (wide or ch == "\0"):
+                items.append(("side", run, banner_font.measure(run) + 3))
+                run = ""
+            if wide:
+                items.append(("up", ch, 18))
+            elif ch != "\0":
+                run += ch
+        banner_h = 12 + sum(length for _, _, length in items) + 20
+
+        inner_h = max(rows_h, banner_h - pad_t)
+        rows_y = pad_t + (inner_h - rows_h) // 2
+        banner_x = pad_l + rows_w + banner_gap
+        w = banner_x + banner_w + banner_right
+        h = pad_t + inner_h + pad_b
+        c.create_rectangle(0, 0, w, h, fill=bg, outline="")
+        c.create_rectangle(0, 0, w, 1, fill=gold, outline="")
+        c.create_rectangle(0, h - 1, w, h, fill=gold, outline="")
+
+        c.create_polygon(banner_x, 0, banner_x + banner_w, 0, banner_x + banner_w, banner_h,
+                         banner_x + banner_w / 2, banner_h - 9, banner_x, banner_h, fill=view.color, outline="")
+        cx = banner_x + banner_w / 2
+        y = 12
+        for kind, text, length in items:
+            if kind == "up":
+                c.create_text(cx, y, text=text, font=banner_font, fill=ink, anchor="n")
+            elif kind == "side":
+                try:
+                    c.create_text(cx, y + length / 2, text=text, font=banner_font, fill=ink, angle=270)
+                except tk.TclError:     # 文字を回せない古い Tk では1字ずつ縦に並べる
+                    step = length / max(1, len(text))
+                    for j, ch in enumerate(text):
+                        c.create_text(cx, y + j * step, text=ch, font=banner_font, fill=ink, anchor="n")
+            y += length
+
+        for i, (key, act) in enumerate(view.rows):
+            y = rows_y + i * (key_h + row_gap)
+            kw = key_ws[i]
+            x = pad_l + (col1 - kw) / 2     # 輪は列の中で中央寄せ
+            self._pill(x + 1, y + 1, kw - 2, key_h - 2, outline=view.color, fill="#1A1612")
+            c.create_text(x + kw / 2, y + key_h / 2, text=key, font=key_font, fill=ivory)
+            c.create_text(pad_l + col1 + col_gap, y + key_h / 2, text=act, font=act_font, fill=ivory, anchor="w")
+        return w, h, 0, 30
+
+    def _pill(self, x, y, w, h, outline, fill):
+        """両端が半円の枠"""
+        c = self.canvas
+        if w <= h + 1:
+            c.create_oval(x, y, x + w, y + h, outline=outline, width=2, fill=fill)
+            return
+        c.create_oval(x, y, x + h, y + h, outline="", fill=fill)
+        c.create_oval(x + w - h, y, x + w, y + h, outline="", fill=fill)
+        c.create_rectangle(x + h / 2, y, x + w - h / 2, y + h, outline="", fill=fill)
+        c.create_arc(x, y, x + h, y + h, start=90, extent=180, style="arc", outline=outline, width=2)
+        c.create_arc(x + w - h, y, x + w, y + h, start=270, extent=180, style="arc", outline=outline, width=2)
+        c.create_line(x + h / 2, y, x + w - h / 2, y, fill=outline, width=2)
+        c.create_line(x + h / 2, y + h, x + w - h / 2, y + h, fill=outline, width=2)
+
+    # ---- cyber: 角を落とした枠 + タグ + 枠線のキー
+
+    def _paint_cyber(self, view):
+        c = self.canvas
+        bg = "#070B14"
+        pad_t, pad_r, pad_b, pad_l = 34, 22, 16, 18
+        cut, tag_x, tag_h = 14, 14, 23
+        key_h, row_gap, col_gap = 22, 6, 12
+        tag_font, key_font, act_font = self._font(COND, 15), self._font(COND, 15), self._font(SANS, 14, bold=False)
+        key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 38, 7, row_gap, col_gap)
+        tag = f"{view.number}  {view.name.upper()}"
+        tag_w = 10 + tag_font.measure(tag) + 20
+        w = max(pad_l + rows_w + pad_r, tag_x + tag_w + 24)
+        h = pad_t + rows_h + pad_b
+        c.create_polygon(cut, 1, w - 1, 1, w - 1, h - cut, w - cut, h - 1, 1, h - 1, 1, cut,
+                         fill=bg, outline=view.color, width=2)
+        c.create_polygon(tag_x, 0, tag_x + tag_w, 0, tag_x + tag_w - 10, tag_h, tag_x, tag_h, fill=view.color, outline="")
+        c.create_text(tag_x + 10, tag_h / 2 + 1, text=tag, font=tag_font, fill="#070B14", anchor="w")
+        key_fill = mix(view.color, bg, 0.16)
+        for i, (key, act) in enumerate(view.rows):
+            y = pad_t + i * (key_h + row_gap)
+            kw = key_ws[i]
+            c.create_rectangle(pad_l, y, pad_l + kw - 1, y + key_h - 1, fill=key_fill, outline=view.color)
+            c.create_text(pad_l + kw / 2, y + key_h / 2 + 1, text=key, font=key_font, fill=view.color)
+            c.create_text(pad_l + col1 + col_gap, y + key_h / 2, text=act, font=act_font, fill="#EAF4FF", anchor="w")
+        return w, h, 24, 24

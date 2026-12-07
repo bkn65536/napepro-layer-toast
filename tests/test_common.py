@@ -1,0 +1,242 @@
+"""napepro_common の単体テスト。
+
+    python3 -m unittest discover -s tests -v
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import napepro_common as nc  # noqa: E402
+
+
+class ParseConfigDefaults(unittest.TestCase):
+    def test_empty_dict_gives_defaults(self):
+        cfg = nc.parse_config({})
+        self.assertEqual(cfg.hint_style, "tactical")
+        self.assertEqual(cfg.hint_opacity, 0.6)
+        self.assertIs(cfg.hint_blur, True)
+        self.assertEqual(cfg.hint_position, "bottom-right")
+        self.assertEqual(cfg.hints, {})
+        self.assertEqual(cfg.colors, {})
+        self.assertEqual(cfg.duration, 1.0)
+        self.assertIs(cfg.show_gesture_scroll, True)
+        self.assertEqual(cfg.names["8"], "Gesture")
+        self.assertEqual(cfg.names["9"], "Scroll")
+        self.assertEqual(cfg.warnings, ())
+
+    def test_existing_keys_keep_their_meaning(self):
+        cfg = nc.parse_config({"names": {0: "Base", "8": "G"}, "show_gesture_scroll": False, "duration": 2.5})
+        self.assertEqual(cfg.names["0"], "Base")
+        self.assertEqual(cfg.names["8"], "G")
+        self.assertEqual(cfg.names["9"], "Scroll")
+        self.assertIs(cfg.show_gesture_scroll, False)
+        self.assertEqual(cfg.duration, 2.5)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_bad_duration_falls_back(self):
+        cfg = nc.parse_config({"duration": -1})
+        self.assertEqual(cfg.duration, 1.0)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_top_level_must_be_object(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.parse_config([1, 2])
+
+
+class ParseHints(unittest.TestCase):
+    def test_valid_hints_keep_order(self):
+        cfg = nc.parse_config({"hints": {"1": [["M1", "コピー"], ["M2", "ペースト"]], "0": [["M1", "左クリック"]]}})
+        self.assertEqual(cfg.hints[1], (("M1", "コピー"), ("M2", "ペースト")))
+        self.assertEqual(cfg.hints[0], (("M1", "左クリック"),))
+        self.assertEqual(cfg.warnings, ())
+
+    def test_bad_rows_are_skipped_with_warning(self):
+        cfg = nc.parse_config({"hints": {"1": [["M1", "コピー"], ["M2"], "x", ["M3", 3], ["M4", "進む"]]}})
+        self.assertEqual(cfg.hints[1], (("M1", "コピー"), ("M4", "進む")))
+        self.assertEqual(len(cfg.warnings), 3)
+
+    def test_layer_without_valid_rows_is_absent(self):
+        cfg = nc.parse_config({"hints": {"1": [], "2": [["only-one"]], "3": "nope"}})
+        self.assertEqual(cfg.hints, {})
+        self.assertEqual(len(cfg.warnings), 2)  # "2" の行と "3" の型。空配列は警告なし
+
+    def test_non_numeric_layer_key_warns(self):
+        cfg = nc.parse_config({"hints": {"nav": [["M1", "コピー"]]}})
+        self.assertEqual(cfg.hints, {})
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_hints_must_be_object(self):
+        cfg = nc.parse_config({"hints": [["M1", "コピー"]]})
+        self.assertEqual(cfg.hints, {})
+        self.assertEqual(len(cfg.warnings), 1)
+
+
+class ParseStyleOptions(unittest.TestCase):
+    def test_all_styles_accepted(self):
+        for style in ("tactical", "sumi", "cyber", "plain"):
+            cfg = nc.parse_config({"hint_style": style})
+            self.assertEqual(cfg.hint_style, style)
+            self.assertEqual(cfg.warnings, ())
+
+    def test_unknown_style_falls_back(self):
+        cfg = nc.parse_config({"hint_style": "neon"})
+        self.assertEqual(cfg.hint_style, "tactical")
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_position(self):
+        self.assertEqual(nc.parse_config({"hint_position": "top-right"}).hint_position, "top-right")
+        cfg = nc.parse_config({"hint_position": "bottom-left"})
+        self.assertEqual(cfg.hint_position, "bottom-right")
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_opacity_is_clamped(self):
+        self.assertEqual(nc.parse_config({"hint_opacity": 0.85}).hint_opacity, 0.85)
+        low = nc.parse_config({"hint_opacity": 0.05})
+        self.assertEqual(low.hint_opacity, 0.2)
+        self.assertEqual(len(low.warnings), 1)
+        high = nc.parse_config({"hint_opacity": 3})
+        self.assertEqual(high.hint_opacity, 1.0)
+        self.assertEqual(len(high.warnings), 1)
+
+    def test_opacity_wrong_type_falls_back(self):
+        for bad in ("0.5", True, None):
+            cfg = nc.parse_config({"hint_opacity": bad})
+            self.assertEqual(cfg.hint_opacity, 0.6)
+            self.assertEqual(len(cfg.warnings), 1)
+
+    def test_blur(self):
+        self.assertIs(nc.parse_config({"hint_blur": False}).hint_blur, False)
+        cfg = nc.parse_config({"hint_blur": "yes"})
+        self.assertIs(cfg.hint_blur, True)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_colors(self):
+        cfg = nc.parse_config({"colors": {"1": "#f2b13e", "2": "red", "x": "#000000", "3": "#12345"}})
+        self.assertEqual(cfg.colors, {1: "#F2B13E"})
+        self.assertEqual(len(cfg.warnings), 3)
+
+
+class Views(unittest.TestCase):
+    def setUp(self):
+        self.cfg = nc.parse_config({
+            "names": {"0": "Base", "1": "Nav", "2": ""},
+            "hints": {"1": [["M1", "コピー"]], "2": [["M1", "x"]], "10": [["M1", "y"]]},
+            "colors": {"1": "#112233"},
+        })
+
+    def test_layer_color(self):
+        self.assertEqual(nc.layer_color(self.cfg, 1), "#112233")
+        self.assertEqual(nc.layer_color(self.cfg, 0), nc.PALETTE[0])
+        self.assertEqual(nc.layer_color(self.cfg, 9), nc.PALETTE[9])
+        self.assertEqual(nc.layer_color(self.cfg, 12), nc.PALETTE[2])
+
+    def test_hint_view(self):
+        v = nc.hint_view(self.cfg, 1)
+        self.assertEqual((v.layer, v.number, v.daiji, v.name, v.color), (1, "01", "壱", "Nav", "#112233"))
+        self.assertEqual(v.rows, (("M1", "コピー"),))
+
+    def test_hint_view_unnamed_and_two_digits(self):
+        self.assertEqual(nc.hint_view(self.cfg, 2).name, "Layer 2")
+        v = nc.hint_view(self.cfg, 10)
+        self.assertEqual((v.number, v.daiji, v.name), ("10", "壱零", "Layer 10"))
+
+    def test_hint_view_none_without_hints(self):
+        self.assertIsNone(nc.hint_view(self.cfg, 0))
+        self.assertIsNone(nc.hint_view(self.cfg, None))
+
+    def test_toast_text(self):
+        self.assertEqual(nc.toast_text(self.cfg, 1), "Layer 1  Nav")
+        self.assertEqual(nc.toast_text(self.cfg, 2), "Layer 2")
+        self.assertEqual(nc.toast_text(self.cfg, 5), "Layer 5")
+        self.assertEqual(nc.toast_text(self.cfg, 9), "Layer 9  Scroll")
+
+    def test_hex_to_rgb(self):
+        self.assertEqual(nc.hex_to_rgb("#FF8000"), (1.0, 128 / 255, 0.0))
+
+
+class LayerReport(unittest.TestCase):
+    def test_layer_report(self):
+        self.assertEqual(nc.parse_layer_report(bytes([0xA3, 0x03, 0x02, 0x02])), 2)
+        self.assertEqual(nc.parse_layer_report([0xA3, 0x01]), 0)
+
+    def test_not_a_layer_report(self):
+        self.assertIsNone(nc.parse_layer_report(bytes([0xA4, 0x03])))
+        self.assertIsNone(nc.parse_layer_report(bytes([0xA3, 0x00])))
+        self.assertIsNone(nc.parse_layer_report(bytes([0xA3])))
+        self.assertIsNone(nc.parse_layer_report(b""))
+
+
+class Loading(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "layers.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(text)
+        # 更新時刻の分解能が粗い環境でも変更を確実に検知させる
+        stamp = time.time() + self.bump
+        os.utime(self.path, (stamp, stamp))
+        self.bump += 2
+
+    bump = 2
+
+    def test_missing_file_gives_defaults(self):
+        cfg = nc.load_config(self.path)
+        self.assertEqual(cfg.hint_style, "tactical")
+        self.assertEqual(cfg.hints, {})
+
+    def test_load(self):
+        self.write(json.dumps({"hint_style": "sumi", "hints": {"1": [["M1", "コピー"]]}}))
+        cfg = nc.load_config(self.path)
+        self.assertEqual(cfg.hint_style, "sumi")
+        self.assertEqual(cfg.hints[1], (("M1", "コピー"),))
+
+    def test_broken_json_raises(self):
+        self.write("{ not json")
+        with self.assertRaises(nc.ConfigError):
+            nc.load_config(self.path)
+        self.write("[1, 2]")
+        with self.assertRaises(nc.ConfigError):
+            nc.load_config(self.path)
+
+    def test_watcher_detects_change(self):
+        self.write(json.dumps({"hint_style": "plain"}))
+        w = nc.ConfigWatcher(self.path)
+        self.assertIsNone(w.poll())
+        self.write(json.dumps({"hint_style": "cyber"}))
+        cfg = w.poll()
+        self.assertEqual(cfg.hint_style, "cyber")
+        self.assertIsNone(w.poll())
+        self.assertIsNone(w.take_error())
+
+    def test_watcher_keeps_quiet_on_broken_json(self):
+        self.write(json.dumps({"hint_style": "plain"}))
+        w = nc.ConfigWatcher(self.path)
+        self.write("{ broken")
+        self.assertIsNone(w.poll())
+        err = w.take_error()
+        self.assertIsInstance(err, str)
+        self.assertIsNone(w.take_error())  # 1回だけ返す
+        self.assertIsNone(w.poll())        # 同じ壊れたファイルを繰り返し報告しない
+        self.assertIsNone(w.take_error())
+        self.write(json.dumps({"hint_style": "sumi"}))
+        self.assertEqual(w.poll().hint_style, "sumi")
+
+    def test_watcher_sees_file_appear(self):
+        w = nc.ConfigWatcher(self.path)
+        self.assertIsNone(w.poll())
+        self.write(json.dumps({"hint_style": "cyber"}))
+        self.assertEqual(w.poll().hint_style, "cyber")
+
+
+if __name__ == "__main__":
+    unittest.main()

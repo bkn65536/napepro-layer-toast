@@ -3,6 +3,7 @@
 Nape Pro Layer Toast (macOS)
 
 Nape Pro のレイヤー切替を Raw HID で受け取り、画面下中央にトースト表示する常駐ツール。
+layers.json に hints を書くと、今いるレイヤーのボタン割り当てを画面右端に表示し続ける。
 
 準備:
     brew install hidapi
@@ -11,18 +12,23 @@ Nape Pro のレイヤー切替を Raw HID で受け取り、画面下中央に�
 起動:
     python3 napepro_toast.py
     python3 napepro_toast.py --config layers.json --duration 1.2
+    python3 napepro_toast.py --demo          # デバイスなしで見た目を確認する
+
+同じフォルダに napepro_common.py と napepro_hud_mac.py が必要。
 
 設定 (layers.json):
     {
       "names": {"0": "Base", "1": "Nav", "8": "Gesture", "9": "Scroll"},
       "show_gesture_scroll": true,
-      "duration": 1.0
+      "duration": 1.0,
+      "hints": {"1": [["M1", "コピー"], ["M2", "ペースト"]]},
+      "hint_style": "tactical"
     }
+設定ファイルは保存するたびに読み直すので、再起動は要らない。
 """
 import argparse
 import ctypes
 import ctypes.util
-import json
 import os
 import sys
 import threading
@@ -37,12 +43,15 @@ from AppKit import (
     NSWindowCollectionBehaviorStationary, NSVariableStatusItemLength,
 )
 from Foundation import NSObject, NSTimer, NSMakeRect
+from PyObjCTools import AppHelper
 
-KEYCHRON_VID = 0x3434
-RAW_USAGE_PAGE = 0xFF60
-MSG_LAYER = 0xA3
-GESTURE_LAYER = 8   # 内部番号 9 (MO(9))
-SCROLL_LAYER = 9    # 内部番号 10 (MO(10))
+from napepro_common import (
+    GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
+    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, toast_text,
+)
+from napepro_hud_mac import HintHUD
+
+DEMO_INTERVAL = 2.5     # --demo でレイヤーを切り替える間隔（秒）
 
 # ---------------------------------------------------------------- hidapi (ctypes)
 
@@ -171,11 +180,53 @@ class Toast(NSObject):
         NSApplication.sharedApplication().terminate_(None)
 
 
+# ---------------------------------------------------------------- controller (main thread)
+
+def report_warnings(cfg):
+    for warning in cfg.warnings:
+        print("! 設定:", warning, flush=True)
+
+
+class Controller:
+    """デバイスからの通知と設定の変更を、トーストとヒント窓に伝える。メインスレッドで動く"""
+
+    def __init__(self, cfg, watcher, toast, hud, duration_override):
+        self.cfg = cfg
+        self.watcher = watcher
+        self.toast = toast
+        self.hud = hud
+        self.duration_override = duration_override
+
+    def on_connect(self):
+        # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
+        self.hud.set_layer(0)
+
+    def on_disconnect(self):
+        self.hud.set_layer(None)
+
+    def on_layer(self, layer):
+        if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
+            self.toast.showText_(toast_text(self.cfg, layer))
+        self.hud.set_layer(layer)
+
+    def poll_config(self):
+        cfg = self.watcher.poll()
+        error = self.watcher.take_error()
+        if error:
+            print("! 設定を読めないので、直前の設定のまま続けます:", error, flush=True)
+        if cfg is not None:
+            print("+ 設定を読み直しました", flush=True)
+            report_warnings(cfg)
+            self.cfg = cfg
+            self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
+            self.hud.apply_config(cfg)
+        AppHelper.callLater(1.0, self.poll_config)
+
+
 # ---------------------------------------------------------------- HID reader thread
 
-def hid_loop(lib, toast, names, show_gs):
+def hid_loop(lib, ctl):
     buf = ctypes.create_string_buffer(64)
-    last_layer = None
     while True:
         path = find_raw_path(lib)
         if not path:
@@ -187,6 +238,7 @@ def hid_loop(lib, toast, names, show_gs):
             time.sleep(5)
             continue
         print("+ Nape Pro に接続しました", flush=True)
+        AppHelper.callAfter(ctl.on_connect)
         last_layer = None
         while True:
             n = lib.hid_read_timeout(dev, buf, len(buf), 500)
@@ -202,19 +254,32 @@ def hid_loop(lib, toast, names, show_gs):
                 if m <= 0:
                     break
                 report = buf.raw[:m]
-            if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
-                continue
-            layer = report[1] - 1
-            if layer == last_layer:
+            layer = parse_layer_report(report)
+            if layer is None or layer == last_layer:
                 continue
             last_layer = layer
-            if layer in (GESTURE_LAYER, SCROLL_LAYER) and not show_gs:
-                continue
-            name = names.get(str(layer))
-            text = f"Layer {layer}" + (f"  {name}" if name else "")
-            toast.performSelectorOnMainThread_withObject_waitUntilDone_("showText:", text, False)
+            AppHelper.callAfter(ctl.on_layer, layer)
         lib.hid_close(dev)
+        AppHelper.callAfter(ctl.on_disconnect)
         time.sleep(1)
+
+
+# ---------------------------------------------------------------- demo
+
+def demo_step(ctl, i):
+    """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
+    layers = sorted(ctl.cfg.hints)
+    if not layers:
+        if i == 0:
+            print("! 設定に hints がないので、ヒントは表示されません", flush=True)
+        ctl.on_layer(i % 2)
+    else:
+        step = i % (len(layers) + 1)
+        if step == len(layers):
+            ctl.on_disconnect()
+        else:
+            ctl.on_layer(layers[step])
+    AppHelper.callLater(DEMO_INTERVAL, demo_step, ctl, i + 1)
 
 
 # ---------------------------------------------------------------- main
@@ -223,22 +288,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "layers.json"))
     ap.add_argument("--duration", type=float, default=None, help="表示秒数（設定ファイルより優先）")
+    ap.add_argument("--demo", action="store_true", help="デバイスなしでレイヤーを順に切り替え、見た目を確認する")
     args = ap.parse_args()
 
-    cfg = {}
-    if os.path.exists(args.config):
-        with open(args.config, encoding="utf-8") as f:
-            cfg = json.load(f)
-    names = {str(k): v for k, v in cfg.get("names", {}).items()}
-    names.setdefault(str(GESTURE_LAYER), "Gesture")
-    names.setdefault(str(SCROLL_LAYER), "Scroll")
-    show_gs = cfg.get("show_gesture_scroll", True)
-    duration = args.duration if args.duration is not None else cfg.get("duration", 1.0)
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        print(f"! {e}\n  既定の設定で起動します。直して保存すれば読み直します", flush=True)
+        cfg = parse_config({})
+    report_warnings(cfg)
+    watcher = ConfigWatcher(args.config)
+    duration = args.duration if args.duration is not None else cfg.duration
 
-    lib = load_hidapi()
+    lib = None if args.demo else load_hidapi()
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     toast = Toast.alloc().initWithDuration_(duration)
+    hud = HintHUD(cfg)
+    ctl = Controller(cfg, watcher, toast, hud, args.duration)
 
     # メニューバーに小さな項目（終了用）
     status = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
@@ -249,7 +316,11 @@ def main():
     status.setMenu_(menu)
     toast.status = status  # GC 防止
 
-    threading.Thread(target=hid_loop, args=(lib, toast, names, show_gs), daemon=True).start()
+    if args.demo:
+        AppHelper.callLater(0.5, demo_step, ctl, 0)
+    else:
+        threading.Thread(target=hid_loop, args=(lib, ctl), daemon=True).start()
+    AppHelper.callLater(1.0, ctl.poll_config)
     app.run()
 
 

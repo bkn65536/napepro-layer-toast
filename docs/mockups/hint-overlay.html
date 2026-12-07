@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja" class="blur" data-style="tactical">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>操作ヒント表示のデザイン案</title>
+<style>
+:root {
+  --smoke: 30 34 38;
+  --ink: #1E2226;
+  --paper: #F4F2EC;
+  --page: #E4E7E9;
+  --a: 0.6;
+  --f-key: "DIN Alternate", "Bahnschrift", "Avenir Next Condensed", sans-serif;
+  --f-cond: "DIN Condensed", "Bahnschrift Condensed", "Avenir Next Condensed", "Arial Narrow", sans-serif;
+  --f-ui: "Hiragino Sans", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+  --f-mincho: "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", serif;
+  --f-serif: "Hoefler Text", "Baskerville", "Yu Mincho", Georgia, serif;
+  --f-code: "SF Mono", "Menlo", "Consolas", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font-family: var(--f-ui); line-height: 1.7; }
+main { max-width: 1120px; margin: 0 auto; padding: 40px 24px 72px; }
+h1 { font-size: 28px; font-weight: 600; line-height: 1.3; margin: 0 0 6px; }
+h2 { font-size: 18px; font-weight: 600; margin: 48px 0 4px; }
+p { margin: 0; max-width: 40em; }
+.note { font-size: 13px; color: #59616A; margin-top: 10px; }
+
+.controls { display: grid; gap: 12px; margin: 24px 0 16px; }
+.controls fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.controls legend { float: left; font-size: 13px; color: #59616A; width: 5.5em; padding: 0; }
+.opt {
+  font: 500 14px/1 var(--f-ui);
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid #B4BAC0; border-radius: 9px;
+  background: transparent; color: var(--ink); cursor: pointer;
+}
+.opt[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.opt.has-chip { padding-left: 8px; }
+.chip {
+  display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 1px 6px 0;
+  border-radius: 6px; background: var(--tint); color: var(--ink);
+  font: 700 12.5px/1 var(--f-key); box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.2);
+}
+.row2 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+.slider { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #59616A; }
+.slider input { width: 180px; accent-color: var(--ink); }
+.slider output { font: 700 15px/1 var(--f-key); color: var(--ink); min-width: 2.4em; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #59616A; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
+:focus-visible { outline: 2px solid #2D6CDF; outline-offset: 2px; }
+
+.stage { position: relative; width: 100%; overflow: hidden; border-radius: 10px; background: #6A7B88; }
+.screen {
+  position: absolute; left: 0; top: 0; width: 1280px; height: 800px; transform-origin: 0 0;
+  background: linear-gradient(160deg, #7C8D9A 0 55%, #6A7B88 55% 100%); overflow: hidden;
+}
+.menubar { height: 26px; padding: 0 14px; display: flex; align-items: center; gap: 18px; background: rgb(245 246 247 / 0.8); font-size: 13px; color: #1E2226; }
+.menubar b { font-weight: 600; }
+.menubar .right { margin-left: auto; display: flex; gap: 16px; align-items: center; }
+.menubar .np { font: 700 13px/1 var(--f-key); }
+.win { position: absolute; border-radius: 10px; overflow: hidden; }
+.win .bar { height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 12px; }
+.win .bar i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+.win .bar span { margin-left: 8px; }
+.editor { left: 56px; top: 62px; width: 720px; height: 560px; background: #23272E; color: #C9D1D9; }
+.editor .bar { background: #1B1F25; color: #8B949E; }
+.editor .bar i { background: #3A4048; }
+.code { margin: 0; padding: 14px 18px; font: 13px/1.75 var(--f-code); white-space: pre; }
+.code .k { color: #9CC4E4; } .code .s { color: #E0B872; } .code .n { color: #C59BE0; } .code .p { color: #7D8590; }
+.doc { left: 620px; top: 150px; width: 610px; height: 612px; background: #FFFFFF; color: #2A2F35; }
+.doc .bar { background: #ECEEF0; color: #59616A; }
+.doc .bar i { background: #C9CED3; }
+.doc .body { padding: 22px 30px; font-size: 14px; line-height: 1.85; }
+.doc h3 { font-size: 24px; font-weight: 600; margin: 0 0 10px; line-height: 1.3; }
+.doc h4 { font-size: 16px; font-weight: 600; margin: 20px 0 6px; }
+.doc pre { margin: 10px 0; padding: 10px 12px; background: #F1F3F4; border-radius: 6px; font: 12.5px/1.6 var(--f-code); }
+
+.toast {
+  position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%);
+  height: 64px; min-width: 160px; padding: 0 28px; display: grid; place-items: center;
+  border-radius: 16px; background: rgb(20 20 20 / 0.88); color: #fff;
+  font: 700 24px/1 -apple-system, "Segoe UI", var(--f-ui);
+  white-space: pre; opacity: 0; transition: opacity 0.35s; pointer-events: none;
+}
+.toast.on { opacity: 1; transition-duration: 0s; }
+
+/* ---- HUD: shared ---- */
+.hud { position: absolute; right: 24px; bottom: 24px; color: var(--paper); isolation: isolate; transition: opacity 0.14s ease-out; --tint: #E9E4D8; }
+.hud[hidden] { display: none; }
+.hud-rows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: auto auto; align-items: center; justify-content: start; }
+.hud-rows li { display: contents; }
+.key { display: inline-grid; place-items: center; white-space: nowrap; justify-self: start; }
+.key b { font-weight: inherit; }
+.hud-glow { display: none; }
+.act { white-space: nowrap; }
+@keyframes row-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+
+/* ---- plain ---- */
+[data-style="plain"] .hud { padding: 12px 18px 14px 14px; border-radius: 14px; background: rgb(var(--smoke) / var(--a)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08); }
+.blur[data-style="plain"] .hud { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+[data-style="plain"] .hud-num { display: none; }
+[data-style="plain"] .hud-name { display: block; font: 600 12.5px/1 var(--f-ui); color: #DDE1E4; margin: 0 0 10px 1px; }
+[data-style="plain"] .hud-rows { gap: 7px 10px; }
+[data-style="plain"] .key { min-width: 32px; height: 23px; padding: 1px 7px 0; border-radius: 6px; background: var(--tint); color: var(--ink); font: 700 12.5px/1 var(--f-key); box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.2); }
+[data-style="plain"] .act { font: 500 14px/1.25 var(--f-ui); }
+
+/* ---- tactical ---- */
+[data-style="tactical"] .hud { right: 0; bottom: 30px; padding: 14px 34px 16px 96px; }
+[data-style="tactical"] .hud::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, transparent, rgb(9 13 17 / var(--a)) 44%); }
+.blur[data-style="tactical"] .hud::before { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); -webkit-mask-image: linear-gradient(90deg, transparent, #000 44%); mask-image: linear-gradient(90deg, transparent, #000 44%); }
+[data-style="tactical"] .hud::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 5px; background: var(--tint); }
+[data-style="tactical"] .hud-inner { transform: skewX(-9deg); transform-origin: top right; }
+[data-style="tactical"] .hud-head { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 11px; }
+[data-style="tactical"] .hud-num { font: 700 50px/0.74 var(--f-cond); color: var(--tint); }
+[data-style="tactical"] .hud-name { flex: 1; font: 700 18px/1 var(--f-cond); letter-spacing: 0.18em; text-transform: uppercase; padding-bottom: 4px; border-bottom: 1px solid rgb(255 255 255 / 0.5); }
+[data-style="tactical"] .hud-rows { gap: 6px 12px; }
+[data-style="tactical"] .key { min-width: 40px; height: 22px; padding: 3px 8px 0; background: var(--tint); color: #0A0E12; font: 700 16px/1 var(--f-cond); letter-spacing: 0.05em; clip-path: polygon(6px 0, 100% 0, 100% 100%, 0 100%, 0 6px); }
+[data-style="tactical"] .act { font: 600 14px/1.2 var(--f-ui); letter-spacing: 0.05em; text-shadow: 0 1px 3px rgb(0 0 0 / 0.6); }
+
+/* ---- sumi ---- */
+[data-style="sumi"] .hud { right: 0; bottom: 30px; padding: 16px 0 18px 104px; }
+[data-style="sumi"] .hud::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, transparent, rgb(15 12 9 / var(--a)) 46%); }
+.blur[data-style="sumi"] .hud::before { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); -webkit-mask-image: linear-gradient(90deg, transparent, #000 46%); mask-image: linear-gradient(90deg, transparent, #000 46%); }
+[data-style="sumi"] .hud::after { content: ""; position: absolute; inset: 0; border-top: 1px solid; border-bottom: 1px solid; border-image: linear-gradient(90deg, transparent, #C8A45A 55%) 1; pointer-events: none; }
+[data-style="sumi"] .hud-inner { display: flex; flex-direction: row-reverse; gap: 18px; }
+[data-style="sumi"] .hud-head {
+  writing-mode: vertical-rl; align-self: flex-start; margin: -16px 26px 0 0; padding: 12px 6px 20px;
+  display: flex; align-items: center; gap: 9px;
+  background: var(--tint); color: #17120C; font: 600 15px/1 var(--f-mincho); letter-spacing: 0.22em;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 9px), 0 100%);
+}
+[data-style="sumi"] .hud-num { font-size: 0; letter-spacing: 0; }
+[data-style="sumi"] .hud-num::before { content: attr(data-kan); font-size: 15px; }
+[data-style="sumi"] .hud-rows { gap: 8px 12px; align-content: center; }
+[data-style="sumi"] .key { min-width: 28px; height: 28px; padding: 1px 7px 0; border: 1.5px solid var(--tint); border-radius: 14px; color: #F3EBDA; font: 600 12.5px/1 var(--f-mincho); justify-self: center; background: rgb(15 12 9 / 0.35); }
+[data-style="sumi"] .act { font: 600 15px/1.2 var(--f-mincho); letter-spacing: 0.1em; color: #F3EBDA; text-shadow: 0 1px 3px rgb(0 0 0 / 0.7); }
+
+/* ---- cyber ---- */
+[data-style="cyber"] .hud { padding: 34px 22px 16px 18px; }
+[data-style="cyber"] .hud::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgb(7 11 20 / var(--a)); clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
+.blur[data-style="cyber"] .hud::before { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+[data-style="cyber"] .hud::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; background: var(--tint);
+  clip-path: polygon(evenodd,
+    14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px, 14px 0,
+    14.6px 1.5px, 1.5px 14.6px, 1.5px calc(100% - 1.5px), calc(100% - 14.6px) calc(100% - 1.5px), calc(100% - 1.5px) calc(100% - 14.6px), calc(100% - 1.5px) 1.5px, 14.6px 1.5px);
+}
+[data-style="cyber"] .hud-head {
+  position: absolute; left: 14px; top: 0; display: flex; align-items: center; gap: 9px;
+  padding: 5px 20px 3px 10px; background: var(--tint); color: #070B14;
+  font: 700 15px/1 var(--f-cond); letter-spacing: 0.18em; text-transform: uppercase;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+}
+[data-style="cyber"] .hud-glow { display: block; position: absolute; inset: 0; z-index: -2; filter: blur(6px); opacity: 0.8; }
+[data-style="cyber"] .hud-glow i {
+  position: absolute; inset: 0; background: var(--tint);
+  clip-path: polygon(evenodd,
+    14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px, 14px 0,
+    16px 3px, 3px 16px, 3px calc(100% - 3px), calc(100% - 16px) calc(100% - 3px), calc(100% - 3px) calc(100% - 16px), calc(100% - 3px) 3px, 16px 3px);
+}
+[data-style="cyber"] .hud-rows { gap: 6px 12px; }
+[data-style="cyber"] .key { min-width: 38px; height: 22px; padding: 3px 7px 0; border: 1px solid var(--tint); color: var(--tint); background: color-mix(in srgb, var(--tint) 16%, transparent); font: 700 15px/1 var(--f-cond); letter-spacing: 0.08em; box-shadow: 0 0 7px color-mix(in srgb, var(--tint) 45%, transparent); }
+[data-style="cyber"] .act { font: 500 14px/1.2 var(--f-ui); letter-spacing: 0.05em; color: #EAF4FF; text-shadow: 0 0 9px color-mix(in srgb, var(--tint) 55%, transparent); }
+
+[data-style="tactical"] .key, [data-style="tactical"] .act,
+[data-style="sumi"] .key, [data-style="sumi"] .act,
+[data-style="cyber"] .key, [data-style="cyber"] .act {
+  animation: row-in 0.26s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(var(--i) * 30ms);
+}
+
+.actual { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+.swatch { position: relative; height: 340px; border-radius: 10px; overflow: hidden; }
+.swatch.light { background: #FFFFFF; color: #2A2F35; }
+.swatch.dark { background: #23272E; color: #C9D1D9; }
+.swatch .body { padding: 18px 24px; font-size: 14px; line-height: 1.85; }
+.swatch .empty { position: absolute; right: 16px; bottom: 16px; padding: 6px 10px; border-radius: 6px; background: inherit; font-size: 13px; }
+.swatch .empty[hidden] { display: none; }
+figure { margin: 0; }
+figcaption { font-size: 13px; color: #59616A; margin-top: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hud, .toast { transition: none; }
+  .key, .act { animation: none !important; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>操作ヒント表示のデザイン案</h1>
+  <p>スタイルを選んで見比べてください。レイヤーを切り替えると、右下の表示がそのレイヤーの割り当てに変わります。</p>
+
+  <div class="controls">
+    <fieldset>
+      <legend>スタイル</legend>
+      <button type="button" class="opt" data-style-opt="tactical" aria-pressed="true">タクティカル</button>
+      <button type="button" class="opt" data-style-opt="sumi" aria-pressed="false">墨</button>
+      <button type="button" class="opt" data-style-opt="cyber" aria-pressed="false">サイバー</button>
+      <button type="button" class="opt" data-style-opt="plain" aria-pressed="false">シンプル（前回案）</button>
+    </fieldset>
+    <fieldset>
+      <legend>レイヤー</legend>
+      <button type="button" class="opt has-chip" data-layer="0" aria-pressed="false"><span class="chip" style="--tint:#E9E4D8">0</span>Base</button>
+      <button type="button" class="opt has-chip" data-layer="1" aria-pressed="true"><span class="chip" style="--tint:#F2B13E">1</span>Nav</button>
+      <button type="button" class="opt has-chip" data-layer="2" aria-pressed="false"><span class="chip" style="--tint:#9DB7E8">2</span>ヒントなし</button>
+      <button type="button" class="opt has-chip" data-layer="9" aria-pressed="false"><span class="chip" style="--tint:#62C6B5">9</span>Scroll</button>
+    </fieldset>
+    <div class="row2">
+      <label class="slider">背景の濃さ
+        <input type="range" id="alpha" min="0.3" max="0.95" step="0.05" value="0.6">
+        <output id="alphaOut" for="alpha">0.60</output>
+      </label>
+      <label class="check"><input type="checkbox" id="blur" checked>背景をぼかす（macOS 版のみ）</label>
+    </div>
+  </div>
+
+  <figure>
+    <div class="stage" id="stage">
+      <div class="screen" id="screen">
+        <div class="menubar">
+          <b>Code</b><span>ファイル</span><span>編集</span><span>表示</span><span>移動</span>
+          <div class="right"><span class="np">NP</span><span>12月7日(月) 10:42</span></div>
+        </div>
+        <div class="win editor">
+          <div class="bar"><i></i><i></i><i></i><span>layers.json</span></div>
+<pre class="code"><span class="p">{</span>
+  <span class="k">"names"</span><span class="p">:</span> <span class="p">{</span> <span class="k">"0"</span><span class="p">:</span> <span class="s">"Base"</span><span class="p">,</span> <span class="k">"1"</span><span class="p">:</span> <span class="s">"Nav"</span><span class="p">,</span> <span class="k">"9"</span><span class="p">:</span> <span class="s">"Scroll"</span> <span class="p">},</span>
+  <span class="k">"hints"</span><span class="p">:</span> <span class="p">{</span>
+    <span class="k">"0"</span><span class="p">:</span> <span class="p">[</span>
+      <span class="p">[</span><span class="s">"M1"</span><span class="p">,</span> <span class="s">"左クリック"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M2"</span><span class="p">,</span> <span class="s">"右クリック"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M3"</span><span class="p">,</span> <span class="s">"中クリック"</span><span class="p">],</span>
+      <span class="p">[</span><span class="s">"M4"</span><span class="p">,</span> <span class="s">"戻る"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M5"</span><span class="p">,</span> <span class="s">"進む"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M6"</span><span class="p">,</span> <span class="s">"レイヤー切替"</span><span class="p">]</span>
+    <span class="p">],</span>
+    <span class="k">"1"</span><span class="p">:</span> <span class="p">[</span>
+      <span class="p">[</span><span class="s">"M1"</span><span class="p">,</span> <span class="s">"コピー"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M2"</span><span class="p">,</span> <span class="s">"ペースト"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M3"</span><span class="p">,</span> <span class="s">"戻る"</span><span class="p">],</span>
+      <span class="p">[</span><span class="s">"M4"</span><span class="p">,</span> <span class="s">"進む"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M5"</span><span class="p">,</span> <span class="s">"タブ切替"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M6"</span><span class="p">,</span> <span class="s">"拡大"</span><span class="p">]</span>
+    <span class="p">],</span>
+    <span class="k">"9"</span><span class="p">:</span> <span class="p">[</span>
+      <span class="p">[</span><span class="s">"ボール"</span><span class="p">,</span> <span class="s">"縦横スクロール"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M1"</span><span class="p">,</span> <span class="s">"ページ先頭"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M2"</span><span class="p">,</span> <span class="s">"ページ末尾"</span><span class="p">]</span>
+    <span class="p">]</span>
+  <span class="p">},</span>
+  <span class="k">"hint_opacity"</span><span class="p">:</span> <span class="n">0.6</span><span class="p">,</span>
+  <span class="k">"hint_position"</span><span class="p">:</span> <span class="s">"bottom-right"</span><span class="p">,</span>
+  <span class="k">"duration"</span><span class="p">:</span> <span class="n">1.0</span>
+<span class="p">}</span></pre>
+        </div>
+        <div class="win doc">
+          <div class="bar"><i></i><i></i><i></i><span>README.md</span></div>
+          <div class="body">
+            <h3>napepro-layer-toast</h3>
+            Keychron Nape Pro のレイヤーが切り替わったとき、画面下中央に「Layer 2  Nav」のようなトーストを1秒ほど表示して自動で消す常駐ツールです。
+            <h4>仕組み</h4>
+            Nape Pro は Raw HID でレイヤー変更を自発的に通知しています。レポートの2バイト目がレイヤー番号（1始まり）です。
+            <pre>a3 &lt;layer+1&gt; &lt;dpi?&gt; &lt;?&gt; 00 ...     例: a3 03 02 02 → Layer 2</pre>
+            内部番号 9 / 10 はボールジェスチャー / ボールスクロールの長押し中に使われるレイヤーです。本ツールはデバイスへの書き込みを一切行いません。
+            <h4>設定</h4>
+            レイヤー番号ごとに表示名を決められます。空なら番号のみ表示します。ボールスクロールやジェスチャーの長押し時にも表示するかどうか、表示秒数も設定できます。Bluetooth 接続では Raw HID インターフェースが公開されていないため動作しません。
+          </div>
+        </div>
+        <div class="toast" id="toast"></div>
+        <div class="hud" data-hud></div>
+      </div>
+    </div>
+    <figcaption>全画面での見え方。1280×800 の画面を幅に合わせて縮小しています。</figcaption>
+  </figure>
+
+  <h2>実寸</h2>
+  <p>実際の画面に出る大きさです。明るい画面と暗い画面の両方で読めるかを確認できます。</p>
+  <div class="actual">
+    <figure>
+      <div class="swatch light">
+        <div class="body">Nape Pro は Raw HID でレイヤー変更を自発的に通知しています。レポートの2バイト目がレイヤー番号（1始まり）です。内部番号 9 / 10 はボールジェスチャー / ボールスクロールの長押し中に使われるレイヤーです。本ツールはデバイスへの書き込みを一切行いません。レイヤー番号ごとに表示名を決められます。空なら番号のみ表示します。表示秒数も設定できます。Bluetooth 接続では動作しません。ボールスクロールやジェスチャーの長押し時にも表示するかどうかを選べます。Keychron Launcher を開いている間は取りこぼす場合があります。</div>
+        <div class="hud" data-hud></div>
+        <div class="empty" data-empty hidden>このレイヤーにはヒントを定義していないので、何も表示しません。</div>
+      </div>
+      <figcaption>明るい画面の上</figcaption>
+    </figure>
+    <figure>
+      <div class="swatch dark">
+<pre class="code"><span class="k">"hints"</span><span class="p">: {</span>
+  <span class="k">"1"</span><span class="p">: [</span>
+    <span class="p">[</span><span class="s">"M1"</span><span class="p">,</span> <span class="s">"コピー"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M2"</span><span class="p">,</span> <span class="s">"ペースト"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M3"</span><span class="p">,</span> <span class="s">"戻る"</span><span class="p">],</span>
+    <span class="p">[</span><span class="s">"M4"</span><span class="p">,</span> <span class="s">"進む"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M5"</span><span class="p">,</span> <span class="s">"タブ切替"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M6"</span><span class="p">,</span> <span class="s">"拡大"</span><span class="p">]</span>
+  <span class="p">],</span>
+  <span class="k">"9"</span><span class="p">: [</span>
+    <span class="p">[</span><span class="s">"ボール"</span><span class="p">,</span> <span class="s">"縦横スクロール"</span><span class="p">],</span> <span class="p">[</span><span class="s">"M1"</span><span class="p">,</span> <span class="s">"ページ先頭"</span><span class="p">],</span>
+    <span class="p">[</span><span class="s">"M2"</span><span class="p">,</span> <span class="s">"ページ末尾"</span><span class="p">]</span>
+  <span class="p">]</span>
+<span class="p">},</span>
+<span class="k">"hint_opacity"</span><span class="p">:</span> <span class="n">0.6</span><span class="p">,</span>
+<span class="k">"hint_position"</span><span class="p">:</span> <span class="s">"bottom-right"</span></pre>
+        <div class="hud" data-hud></div>
+        <div class="empty" data-empty hidden>このレイヤーにはヒントを定義していないので、何も表示しません。</div>
+      </div>
+      <figcaption>暗い画面の上</figcaption>
+    </figure>
+  </div>
+  <p class="note">ボタン名（M1〜M6）と割り当ては仮の内容です。実際は layers.json に書いた文字がそのまま表示されます。</p>
+</main>
+
+<script>
+const LAYERS = {
+  0: { name: 'Base', tint: '#E9E4D8', hints: [['M1', '左クリック'], ['M2', '右クリック'], ['M3', '中クリック'], ['M4', '戻る'], ['M5', '進む'], ['M6', 'レイヤー切替']] },
+  1: { name: 'Nav', tint: '#F2B13E', hints: [['M1', 'コピー'], ['M2', 'ペースト'], ['M3', '戻る'], ['M4', '進む'], ['M5', 'タブ切替'], ['M6', '拡大']] },
+  2: { name: '', tint: '#9DB7E8', hints: null },
+  9: { name: 'Scroll', tint: '#62C6B5', hints: [['ボール', '縦横スクロール'], ['M1', 'ページ先頭'], ['M2', 'ページ末尾']] },
+};
+const KAN = ['零', '壱', '弐', '参', '肆', '伍', '陸', '漆', '捌', '玖'];
+const root = document.documentElement;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const huds = [...document.querySelectorAll('[data-hud]')];
+const empties = [...document.querySelectorAll('[data-empty]')];
+const toast = document.getElementById('toast');
+let toastTimer = null;
+let current = 1;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function fillHud(hud, id, layer) {
+  hud.replaceChildren();
+  if (!layer.hints) { hud.hidden = true; return; }
+  hud.hidden = false;
+  hud.style.setProperty('--tint', layer.tint);
+  const inner = el('div', 'hud-inner');
+  const head = el('div', 'hud-head');
+  const num = el('span', 'hud-num', String(id).padStart(2, '0'));
+  num.dataset.kan = KAN[id] || String(id);
+  head.append(num, el('span', 'hud-name', layer.name || 'Layer ' + id));
+  const rows = el('ul', 'hud-rows');
+  layer.hints.forEach(([key, act], i) => {
+    const li = el('li');
+    li.style.setProperty('--i', i);
+    const k = el('span', 'key');
+    k.append(el('b', '', key));
+    li.append(k, el('span', 'act', act));
+    rows.append(li);
+  });
+  inner.append(head, rows);
+  const glow = el('div', 'hud-glow');
+  glow.append(el('i'));
+  hud.append(glow, inner);
+}
+
+function setLayer(id, announce) {
+  current = id;
+  const layer = LAYERS[id];
+  document.querySelectorAll('[data-layer]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.layer === String(id))));
+  empties.forEach(e => { e.hidden = !!layer.hints; });
+  if (reduceMotion || !announce) {
+    huds.forEach(h => fillHud(h, id, layer));
+  } else {
+    huds.forEach(h => { h.style.opacity = '0'; });
+    setTimeout(() => huds.forEach(h => { fillHud(h, id, layer); h.style.opacity = '1'; }), 130);
+  }
+  if (announce) {
+    toast.textContent = 'Layer ' + id + (layer.name ? '  ' + layer.name : '');
+    toast.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('on'), 1000);
+  }
+}
+
+document.querySelectorAll('[data-layer]').forEach(b => b.addEventListener('click', () => setLayer(Number(b.dataset.layer), true)));
+document.querySelectorAll('[data-style-opt]').forEach(b => b.addEventListener('click', () => {
+  root.dataset.style = b.dataset.styleOpt;
+  document.querySelectorAll('[data-style-opt]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  setLayer(current, false);
+}));
+
+const alpha = document.getElementById('alpha');
+const alphaOut = document.getElementById('alphaOut');
+alpha.addEventListener('input', () => {
+  const v = Number(alpha.value);
+  root.style.setProperty('--a', v.toFixed(2));
+  alphaOut.textContent = v.toFixed(2);
+});
+const blur = document.getElementById('blur');
+blur.addEventListener('change', () => root.classList.toggle('blur', blur.checked));
+
+const stage = document.getElementById('stage');
+const screen = document.getElementById('screen');
+function fit() {
+  const s = stage.clientWidth / 1280;
+  screen.style.transform = 'scale(' + s + ')';
+  stage.style.height = Math.round(800 * s) + 'px';
+}
+new ResizeObserver(fit).observe(stage);
+fit();
+setLayer(1, false);
+</script>
+</body>
+</html>

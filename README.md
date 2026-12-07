@@ -1,13 +1,17 @@
 # napepro-layer-toast
 
 **Shows which layer your Keychron Nape Pro is on, as a small on-screen toast.**
-The Nape Pro pushes layer-change events over Raw HID (usage page 0xFF60); this tool listens to them and pops a HUD-style overlay that fades out after a second. Read-only — it never writes to the device. macOS and Windows, Python. Wired / 2.4 GHz only (no Raw HID over Bluetooth in current firmware).
+The Nape Pro pushes layer-change events over Raw HID (usage page 0xFF60); this tool listens to them and pops a HUD-style overlay that fades out after a second. It can also keep a thin, game-style control hint (which button does what on the current layer) in a corner of the screen, in four switchable styles. Read-only — it never writes to the device. macOS and Windows, Python. Wired / 2.4 GHz only (no Raw HID over Bluetooth in current firmware).
 
 ---
 
 Keychron Nape Pro のレイヤーが切り替わったとき、画面下中央に「Layer 2  Nav」のようなトーストを1秒ほど表示して自動で消す常駐ツールです。
 
-![toast](docs/toast.png)
+あわせて、アクションゲームの操作ガイドのように「今のレイヤーでどのボタンが何をするか」を画面の隅に薄く出し続けることもできます（[操作ヒント表示](#操作ヒント表示)）。
+
+![操作ヒントの4スタイル](docs/hints.png)
+
+左から `tactical` / `sumi` / `cyber` / `plain`。macOS 版の描画結果です。
 
 ## 仕組み
 
@@ -25,6 +29,7 @@ a3 <layer+1> <dpi?> <?> 00 ...     例: a3 03 02 02 → Layer 2
 | | macOS | Windows |
 |---|---|---|
 | スクリプト | `napepro_toast.py` | `napepro_toast_win.py` |
+| 同じフォルダに置くファイル | `napepro_common.py`, `napepro_hud_mac.py`, `layers.json` | `napepro_common.py`, `napepro_hud_win.py`, `layers.json` |
 | 依存 | `brew install hidapi`, `pip install pyobjc-framework-Cocoa` | `pip install hidapi` |
 | 接続 | USB / 2.4GHz ドングル | USB / 2.4GHz ドングル |
 
@@ -41,6 +46,7 @@ python3 napepro_toast.py
 ```
 
 メニューバーに「NP」が出れば起動中。終了はそこから Quit。
+デバイスをつながずに見た目だけ確認したいときは `python3 napepro_toast.py --demo`（ヒントを書いたレイヤーを 2.5 秒ごとに順に切り替えます。hidapi も不要です）。
 デバイスが開けない場合は システム設定 > プライバシーとセキュリティ > 入力監視 でターミナルを許可してください。
 
 ### ログイン時に自動起動
@@ -74,6 +80,7 @@ pip install hidapi                    # 必須（DLL 同梱）
 pip install pystray pillow            # 任意: タスクトレイに終了メニューを出す
 python napepro_toast_win.py --debug   # 動作確認（受信レポートを表示）
 pythonw napepro_toast_win.py          # 常駐（コンソールなし）
+python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確認
 ```
 
 管理者権限は不要です。自動起動は `Win+R` → `shell:startup` に `pythonw.exe C:\path\to\napepro_toast_win.py` のショートカットを置いてください。
@@ -84,13 +91,56 @@ pythonw napepro_toast_win.py          # 常駐（コンソールなし）
 {
   "names": { "0": "Base", "1": "Nav", "8": "Gesture", "9": "Scroll" },
   "show_gesture_scroll": true,
-  "duration": 1.0
+  "duration": 1.0,
+  "hints": {
+    "0": [["M1", "左クリック"], ["M2", "右クリック"]],
+    "1": [["M1", "コピー"], ["M2", "ペースト"]]
+  },
+  "hint_style": "tactical",
+  "hint_opacity": 0.6,
+  "hint_blur": true,
+  "hint_position": "bottom-right",
+  "colors": { "1": "#F2B13E" }
 }
 ```
 
+トースト:
+
 - `names`: レイヤー番号 → 表示名。空なら番号のみ表示
-- `show_gesture_scroll`: ボールスクロール / ジェスチャーの長押し時にも表示するか
+- `show_gesture_scroll`: ボールスクロール / ジェスチャーの長押し時にもトーストを表示するか
 - `duration`: 表示秒数（`--duration` で上書き可）
+
+操作ヒント:
+
+- `hints`: レイヤー番号 → `[ボタン表記, 機能]` の配列。書いた順に上から並びます。書いていないレイヤーでは何も表示しません
+- `hint_style`: 見た目。`tactical`（既定） / `sumi` / `cyber` / `plain`
+- `hint_opacity`: 背景の濃さ。`0.2`〜`1.0`（既定 `0.6`）
+- `hint_blur`: 背景をぼかすか（既定 `true`、macOS のみ有効）
+- `hint_position`: 表示位置。`bottom-right`（既定） / `top-right`
+- `colors`: レイヤー番号 → `#RRGGBB`。レイヤーごとの色。省略すると番号ごとに決まった色が付きます
+
+`layers.json` は起動中も1秒ごとに確認していて、保存すると再起動なしで反映されます。JSON が壊れているあいだは直前の設定のまま動き続けます。書き方の誤った値は既定値に置き換え（`hint_opacity` は範囲内に丸め）、コンソールに警告を出します。
+
+## 操作ヒント表示
+
+`hints` を書いたレイヤーにいるあいだ、画面の隅に操作ヒントを出し続けます。ヒントのないレイヤーに移ると消えます。
+
+- ヒントの内容は `layers.json` に手で書きます。デバイスのキーマップを読み取っているわけではないので、Launcher で割り当てを変えたら `hints` も書き換えてください。同梱の `layers.json` に入っている `hints` は書き方の見本です
+- ボタンの色はレイヤーごとに変わります。色を見れば今どのレイヤーにいるか分かります
+- 窓はクリックを素通しするので、下にあるアプリの操作を邪魔しません
+- デバイスはレイヤーが変わったときしか通知しないため、接続した直後はレイヤー 0 にいるものとして表示します
+- macOS で「視差効果を減らす」を有効にしていると、切り替え時のアニメーションを省きます
+
+スタイルは4種類あります。
+
+| `hint_style` | 見た目 |
+|---|---|
+| `tactical` | 斜めに傾けた大きなレイヤー番号と、角を落としたボタン。画面の右端に張り付く |
+| `sumi` | 和風。大字（壱・弐…）の入った縦の旗と、丸囲みのボタン、明朝体 |
+| `cyber` | 光る枠線と、枠だけのボタン |
+| `plain` | 角丸のパネルに並べただけの、いちばん控えめな見た目 |
+
+Windows 版も4スタイルに対応していますが、tkinter で描いた簡易版です（ぼかし・グラデーション・発光はなく、単色で近い形にしています）。Windows 版のヒント表示は実機では未確認です。
 
 ## 解析用ツール
 
@@ -106,6 +156,8 @@ python3 napepro_sniff.py          # レポートを監視（変化したバイ�
 - Bluetooth 非対応（上記）
 - Keychron Launcher を開いている間は両方が同じチャンネルを読むため、取りこぼす場合があります
 - Windows 版は Toast の角が丸くありません（tkinter の制約）
+- Windows 版の操作ヒントは簡易表示で、実機では未確認です。排他フルスクリーンのゲームの上には表示されません（ボーダーレスウィンドウなら表示される見込みです）
+- 操作ヒントは `layers.json` に書いた内容を出すだけで、実際のキーマップやボタンの押下とは連動しません
 
 ## License
 

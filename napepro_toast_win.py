@@ -3,6 +3,7 @@
 Nape Pro Layer Toast (Windows)
 
 Nape Pro のレイヤー切替を Raw HID で受け取り、画面下中央にトースト表示する常駐ツール。
+layers.json に hints を書くと、今いるレイヤーのボタン割り当てを画面右端に表示し続ける。
 
 準備 (python.org の Python 3.9+ を想定。tkinter は標準添付):
     pip install hidapi
@@ -10,15 +11,17 @@ Nape Pro のレイヤー切替を Raw HID で受け取り、画面下中央に�
 起動:
     pythonw napepro_toast_win.py            # コンソールなしで常駐
     python  napepro_toast_win.py --debug    # ログを見ながら試す
+    python  napepro_toast_win.py --demo     # デバイスなしで見た目を確認する
+
+同じフォルダに napepro_common.py と napepro_hud_win.py が必要。
 
 終了:
     タスクトレイの NP アイコンから Quit（pystray + pillow を入れた場合）
     それ以外はタスクマネージャーで python/pythonw を終了
 
-設定 (layers.json): mac 版と共通
+設定 (layers.json): mac 版と共通。保存するたびに読み直すので、再起動は要らない。
 """
 import argparse
-import json
 import os
 import queue
 import sys
@@ -30,13 +33,15 @@ from tkinter import font as tkfont
 try:
     import hid  # pip install hidapi
 except ImportError:
-    sys.exit("hidapi が見つかりません。`pip install hidapi` を実行してください。")
+    hid = None
 
-KEYCHRON_VID = 0x3434
-RAW_USAGE_PAGE = 0xFF60
-MSG_LAYER = 0xA3
-GESTURE_LAYER = 8
-SCROLL_LAYER = 9
+from napepro_common import (
+    GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
+    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, toast_text,
+)
+from napepro_hud_win import HintHUD
+
+DEMO_INTERVAL_MS = 2500     # --demo でレイヤーを切り替える間隔
 
 DEBUG = False
 
@@ -55,8 +60,8 @@ def find_raw_path():
     return None
 
 
-def hid_loop(q, names, show_gs):
-    last_layer = None
+def hid_loop(q):
+    """デバイスからの通知を ("connect" | "layer" | "disconnect", レイヤー番号) として q に積む"""
     while True:
         path = find_raw_path()
         if not path:
@@ -70,6 +75,7 @@ def hid_loop(q, names, show_gs):
             time.sleep(5)
             continue
         log("connected")
+        q.put(("connect", None))
         last_layer = None
         try:
             while True:
@@ -83,20 +89,16 @@ def hid_loop(q, names, show_gs):
                         break
                     report = more
                 log("report:", " ".join(f"{b:02x}" for b in report[:8]))
-                if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
-                    continue
-                layer = report[1] - 1
-                if layer == last_layer:
+                layer = parse_layer_report(report)
+                if layer is None or layer == last_layer:
                     continue
                 last_layer = layer
-                if layer in (GESTURE_LAYER, SCROLL_LAYER) and not show_gs:
-                    continue
-                name = names.get(str(layer))
-                q.put(f"Layer {layer}" + (f"  {name}" if name else ""))
+                q.put(("layer", layer))
         except OSError as e:
             log("disconnected:", e)
         finally:
             dev.close()
+        q.put(("disconnect", None))
         time.sleep(1)
 
 
@@ -162,6 +164,47 @@ def setup_tray(root):
     return icon
 
 
+# ---------------------------------------------------------------- controller
+
+def report_warnings(cfg):
+    for warning in cfg.warnings:
+        print("! 設定:", warning, flush=True)
+
+
+class Controller:
+    """デバイスからの通知と設定の変更を、トーストとヒント窓に伝える"""
+
+    def __init__(self, cfg, watcher, toast, hud, duration_override):
+        self.cfg = cfg
+        self.watcher = watcher
+        self.toast = toast
+        self.hud = hud
+        self.duration_override = duration_override
+
+    def handle(self, kind, layer):
+        if kind == "connect":
+            # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
+            self.hud.set_layer(0)
+        elif kind == "disconnect":
+            self.hud.set_layer(None)
+        elif kind == "layer":
+            if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
+                self.toast.show(toast_text(self.cfg, layer))
+            self.hud.set_layer(layer)
+
+    def poll_config(self):
+        cfg = self.watcher.poll()
+        error = self.watcher.take_error()
+        if error:
+            print("! 設定を読めないので、直前の設定のまま続けます:", error, flush=True)
+        if cfg is not None:
+            log("config reloaded")
+            report_warnings(cfg)
+            self.cfg = cfg
+            self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
+            self.hud.apply_config(cfg)
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -170,36 +213,62 @@ def main():
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "layers.json"))
     ap.add_argument("--duration", type=float, default=None)
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--demo", action="store_true", help="デバイスなしでレイヤーを順に切り替え、見た目を確認する")
     args = ap.parse_args()
     DEBUG = args.debug
 
-    cfg = {}
-    if os.path.exists(args.config):
-        with open(args.config, encoding="utf-8") as f:
-            cfg = json.load(f)
-    names = {str(k): v for k, v in cfg.get("names", {}).items()}
-    names.setdefault(str(GESTURE_LAYER), "Gesture")
-    names.setdefault(str(SCROLL_LAYER), "Scroll")
-    show_gs = cfg.get("show_gesture_scroll", True)
-    duration = args.duration if args.duration is not None else cfg.get("duration", 1.0)
+    if hid is None and not args.demo:
+        sys.exit("hidapi が見つかりません。`pip install hidapi` を実行してください。")
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        print(f"! {e}\n  既定の設定で起動します。直して保存すれば読み直します", flush=True)
+        cfg = parse_config({})
+    report_warnings(cfg)
+    watcher = ConfigWatcher(args.config)
+    duration = args.duration if args.duration is not None else cfg.duration
 
     root = tk.Tk()
     root.withdraw()
     toast = Toast(root, duration)
+    hud = HintHUD(root, cfg)
+    ctl = Controller(cfg, watcher, toast, hud, args.duration)
     tray = setup_tray(root)
 
     q = queue.Queue()
-    threading.Thread(target=hid_loop, args=(q, names, show_gs), daemon=True).start()
 
     def poll():
         try:
             while True:
-                toast.show(q.get_nowait())
+                ctl.handle(*q.get_nowait())
         except queue.Empty:
             pass
         root.after(30, poll)
 
+    def poll_config():
+        ctl.poll_config()
+        root.after(1000, poll_config)
+
+    def demo_step(i):
+        """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
+        layers = sorted(ctl.cfg.hints)
+        if not layers:
+            if i == 0:
+                print("! 設定に hints がないので、ヒントは表示されません", flush=True)
+            ctl.handle("layer", i % 2)
+        elif i % (len(layers) + 1) == len(layers):
+            ctl.handle("disconnect", None)
+        else:
+            ctl.handle("layer", layers[i % (len(layers) + 1)])
+        root.after(DEMO_INTERVAL_MS, demo_step, i + 1)
+
+    if args.demo:
+        root.after(500, demo_step, 0)
+    else:
+        threading.Thread(target=hid_loop, args=(q,), daemon=True).start()
     root.after(30, poll)
+    root.after(1000, poll_config)
     try:
         root.mainloop()
     finally:

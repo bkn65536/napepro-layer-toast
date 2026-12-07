@@ -1,0 +1,268 @@
+"""
+Nape Pro Layer Toast: OS に依存しない共通処理
+
+設定ファイル (layers.json) の読込・検証・再読込、レイヤーの色の割当、
+ヒント表示用のデータ生成、Raw HID レポートの解析を受け持つ。
+標準ライブラリだけで動き、GUI には触れない。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Optional
+
+KEYCHRON_VID = 0x3434
+RAW_USAGE_PAGE = 0xFF60
+MSG_LAYER = 0xA3
+GESTURE_LAYER = 8   # 内部番号 9 (MO(9))
+SCROLL_LAYER = 9    # 内部番号 10 (MO(10))
+
+STYLES = ("tactical", "sumi", "cyber", "plain")
+POSITIONS = ("bottom-right", "top-right")
+DEFAULT_STYLE = "tactical"
+DEFAULT_POSITION = "bottom-right"
+DEFAULT_OPACITY = 0.6
+MIN_OPACITY, MAX_OPACITY = 0.2, 1.0
+DEFAULT_DURATION = 1.0
+
+# レイヤー番号の下1桁で決まる既定の色
+PALETTE = (
+    "#E9E4D8", "#F2B13E", "#9DB7E8", "#F08A6E", "#A8D672",
+    "#F29BC1", "#6EC3F0", "#C3A6F2", "#E8D35A", "#62C6B5",
+)
+DAIJI = "零壱弐参肆伍陸漆捌玖"
+
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class ConfigError(Exception):
+    """設定ファイルを読めない、または JSON として不正なとき"""
+
+
+@dataclass(frozen=True)
+class Config:
+    names: dict = field(default_factory=dict)       # "1" -> "Nav"
+    show_gesture_scroll: bool = True
+    duration: float = DEFAULT_DURATION
+    hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
+    hint_style: str = DEFAULT_STYLE
+    hint_opacity: float = DEFAULT_OPACITY
+    hint_blur: bool = True
+    hint_position: str = DEFAULT_POSITION
+    colors: dict = field(default_factory=dict)      # 1 -> "#F2B13E"
+    warnings: tuple = ()
+
+
+@dataclass(frozen=True)
+class HintView:
+    """ヒント窓1枚ぶんの表示データ"""
+    layer: int
+    number: str     # "01"
+    daiji: str      # "壱"
+    name: str       # "Nav"（名前がなければ "Layer 1"）
+    color: str      # "#F2B13E"
+    rows: tuple     # (("M1", "コピー"), ...)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _layer_key(key):
+    """設定のキーをレイヤー番号にする。番号でなければ None"""
+    try:
+        layer = int(str(key))
+    except ValueError:
+        return None
+    return layer if layer >= 0 else None
+
+
+def _parse_hints(raw, warn):
+    if not isinstance(raw, dict):
+        warn("hints はレイヤー番号をキーにしたオブジェクトで書いてください")
+        return {}
+    hints = {}
+    for key, rows in raw.items():
+        layer = _layer_key(key)
+        if layer is None:
+            warn(f"hints のキー {key!r} はレイヤー番号ではありません")
+            continue
+        if not isinstance(rows, list):
+            warn(f"hints[{key}] は配列で書いてください")
+            continue
+        valid = []
+        for i, row in enumerate(rows):
+            if (isinstance(row, (list, tuple)) and len(row) == 2
+                    and isinstance(row[0], str) and isinstance(row[1], str)):
+                valid.append((row[0], row[1]))
+            else:
+                warn(f'hints[{key}] の {i + 1} 行目は ["ボタン", "機能"] の形で書いてください')
+        if valid:
+            hints[layer] = tuple(valid)
+    return hints
+
+
+def _parse_colors(raw, warn):
+    if not isinstance(raw, dict):
+        warn("colors はレイヤー番号をキーにしたオブジェクトで書いてください")
+        return {}
+    colors = {}
+    for key, value in raw.items():
+        layer = _layer_key(key)
+        if layer is None:
+            warn(f"colors のキー {key!r} はレイヤー番号ではありません")
+        elif not (isinstance(value, str) and _COLOR_RE.match(value)):
+            warn(f"colors[{key}] は #RRGGBB の形で書いてください")
+        else:
+            colors[layer] = value.upper()
+    return colors
+
+
+def parse_config(raw) -> Config:
+    """辞書を検証して Config にする。直せる誤りは既定値に戻し、warnings に理由を残す"""
+    if not isinstance(raw, dict):
+        raise ConfigError("設定の最上位はオブジェクト（{ ... }）で書いてください")
+    warnings = []
+    warn = warnings.append
+
+    names = {}
+    raw_names = raw.get("names", {})
+    if isinstance(raw_names, dict):
+        names = {str(k): ("" if v is None else str(v)) for k, v in raw_names.items()}
+    else:
+        warn("names はレイヤー番号をキーにしたオブジェクトで書いてください")
+    names.setdefault(str(GESTURE_LAYER), "Gesture")
+    names.setdefault(str(SCROLL_LAYER), "Scroll")
+
+    duration = raw.get("duration", DEFAULT_DURATION)
+    if not (_is_number(duration) and duration > 0):
+        warn("duration は 0 より大きい数値で書いてください")
+        duration = DEFAULT_DURATION
+
+    style = raw.get("hint_style", DEFAULT_STYLE)
+    if style not in STYLES:
+        warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
+        style = DEFAULT_STYLE
+
+    position = raw.get("hint_position", DEFAULT_POSITION)
+    if position not in POSITIONS:
+        warn(f"hint_position {position!r} は使えません（{' / '.join(POSITIONS)}）")
+        position = DEFAULT_POSITION
+
+    opacity = raw.get("hint_opacity", DEFAULT_OPACITY)
+    if not _is_number(opacity):
+        warn("hint_opacity は数値で書いてください")
+        opacity = DEFAULT_OPACITY
+    elif not MIN_OPACITY <= opacity <= MAX_OPACITY:
+        warn(f"hint_opacity は {MIN_OPACITY}〜{MAX_OPACITY} の範囲に丸めました")
+        opacity = min(MAX_OPACITY, max(MIN_OPACITY, opacity))
+
+    blur = raw.get("hint_blur", True)
+    if not isinstance(blur, bool):
+        warn("hint_blur は true か false で書いてください")
+        blur = True
+
+    return Config(
+        names=names,
+        show_gesture_scroll=bool(raw.get("show_gesture_scroll", True)),
+        duration=float(duration),
+        hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
+        hint_style=style,
+        hint_opacity=float(opacity),
+        hint_blur=blur,
+        hint_position=position,
+        colors=_parse_colors(raw["colors"], warn) if "colors" in raw else {},
+        warnings=tuple(warnings),
+    )
+
+
+def load_config(path) -> Config:
+    """設定ファイルを読む。ファイルがなければ既定値、JSON が不正なら ConfigError"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return parse_config({})
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"{path} を読めません: {e}") from e
+    return parse_config(raw)
+
+
+class ConfigWatcher:
+    """設定ファイルの更新を検知して読み直す
+
+    poll() は、更新があって読めたときだけ新しい Config を返す。
+    読めなかったときは None を返し、理由を take_error() で1回だけ取り出せる。
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self._stamp = self._read_stamp()
+        self._error = None
+
+    def _read_stamp(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def poll(self) -> Optional[Config]:
+        stamp = self._read_stamp()
+        if stamp == self._stamp:
+            return None
+        self._stamp = stamp
+        try:
+            return load_config(self.path)
+        except ConfigError as e:
+            self._error = str(e)
+            return None
+
+    def take_error(self) -> Optional[str]:
+        error, self._error = self._error, None
+        return error
+
+
+def layer_color(cfg: Config, layer: int) -> str:
+    """レイヤーの色 (#RRGGBB)。colors の指定を優先し、なければ既定パレット"""
+    return cfg.colors.get(layer) or PALETTE[layer % len(PALETTE)]
+
+
+def hint_view(cfg: Config, layer) -> Optional[HintView]:
+    """そのレイヤーのヒント表示データ。ヒントの定義がなければ None"""
+    if layer is None:
+        return None
+    rows = cfg.hints.get(layer)
+    if not rows:
+        return None
+    return HintView(
+        layer=layer,
+        number=f"{layer:02d}",
+        daiji="".join(DAIJI[int(d)] for d in str(layer)),
+        name=cfg.names.get(str(layer)) or f"Layer {layer}",
+        color=layer_color(cfg, layer),
+        rows=rows,
+    )
+
+
+def toast_text(cfg: Config, layer: int) -> str:
+    """レイヤー切替トーストの文字列"""
+    name = cfg.names.get(str(layer))
+    return f"Layer {layer}" + (f"  {name}" if name else "")
+
+
+def parse_layer_report(report) -> Optional[int]:
+    """Raw HID レポートからレイヤー番号を取り出す。レイヤー通知でなければ None
+
+    a3 <layer+1> ...  の形で、2バイト目が 1 始まりのレイヤー番号。
+    """
+    if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
+        return None
+    return report[1] - 1
+
+
+def hex_to_rgb(color: str):
+    """"#RRGGBB" を 0.0〜1.0 の (r, g, b) にする"""
+    return tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
