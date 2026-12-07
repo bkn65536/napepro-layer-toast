@@ -19,6 +19,11 @@ MSG_LAYER = 0xA3
 GESTURE_LAYER = 8   # 内部番号 9 (MO(9))
 SCROLL_LAYER = 9    # 内部番号 10 (MO(10))
 
+# Raw HID の接続先を製品名で見分ける。前にあるものほど優先する。
+#   nape: Nape Pro 本体（USB 接続）
+#   link: Keychron の 2.4GHz レシーバー（製品名は「Keychron Link-KM」など。Nape Pro の名前は出ない）
+RAW_PRODUCT_HINTS = ("nape", "link")
+
 STYLES = ("tactical", "sumi", "cyber", "plain")
 POSITIONS = ("bottom-right", "top-right")
 DEFAULT_STYLE = "tactical"
@@ -251,6 +256,25 @@ def toast_text(cfg: Config, layer: int) -> str:
     """レイヤー切替トーストの文字列"""
     name = cfg.names.get(str(layer))
     return f"Layer {layer}" + (f"  {name}" if name else "")
+
+
+def raw_device_rank(product) -> Optional[int]:
+    """製品名から、Raw HID の接続先としての優先度を返す（小さいほど優先）。対象外なら None"""
+    name = (product or "").lower()
+    for rank, hint in enumerate(RAW_PRODUCT_HINTS):
+        if hint in name:
+            return rank
+    return None
+
+
+def pick_raw_device(found):
+    """(製品名, パス) の並びから接続先を1つ選ぶ。候補がなければ None"""
+    best = None
+    for product, path in found:
+        rank = raw_device_rank(product)
+        if rank is not None and (best is None or rank < best[0]):
+            best = (rank, product, path)
+    return None if best is None else (best[1], best[2])
 
 
 def parse_layer_report(report) -> Optional[int]:

@@ -35,6 +35,8 @@ a3 <layer+1> <dpi?> <?> 00 ...     例: a3 03 02 02 → Layer 2
 
 Bluetooth 接続では Raw HID インターフェースが公開されていないため動作しません（FW 側の対応待ち）。
 
+接続先は製品名で見分けています。USB 接続では Nape Pro 本体、2.4GHz ではレシーバー（製品名は「Keychron Link-KM」で、Nape Pro の名前は出ません）の Raw HID インターフェースを開きます。両方つながっているときは本体を優先します。
+
 動作確認: Nape Pro FW 1.3.x / Keychron Launcher 1.4.8 / macOS (Apple Silicon)、2026-09。FW 更新で仕様が変わる可能性があります。
 
 ## macOS
@@ -71,6 +73,12 @@ python3 napepro_toast.py
 
 ```bash
 launchctl load ~/Library/LaunchAgents/napepro-toast.plist
+```
+
+スクリプトを更新したときは、常駐しているプロセスを再起動してください（動いているプロセスは古いコードのままです）。`layers.json` の変更だけなら再起動は要りません。
+
+```bash
+launchctl kickstart -k gui/$(id -u)/napepro-toast
 ```
 
 ## Windows
@@ -141,6 +149,13 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 | `plain` | 角丸のパネルに並べただけの、いちばん控えめな見た目 |
 
 Windows 版も4スタイルに対応していますが、tkinter で描いた簡易版です（ぼかし・グラデーション・発光はなく、単色で近い形にしています）。Windows 版のヒント表示は実機では未確認です。
+
+## 表示されないとき
+
+- スクリプトを更新したあと、常駐プロセスを再起動したか（上記の `launchctl kickstart`）
+- ログ（上の plist の例では `/tmp/napepro-toast.log`）に `+ 接続しました: …` が出ているか。`! Nape Pro が見つかりません` のままなら、USB か 2.4GHz レシーバーで接続されているかを確認してください。Bluetooth 接続では動きません
+- 操作ヒントは `hints` を書いたレイヤーでしか出ません。`python3 napepro_toast.py --demo` で表示されるなら、設定ではなく接続側の問題です
+- `python3 napepro_sniff.py --list` で `usage_page=ff60` のインターフェースが見えているか
 
 ## 解析用ツール
 

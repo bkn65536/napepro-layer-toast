@@ -37,7 +37,7 @@ except ImportError:
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, toast_text,
+    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, pick_raw_device, toast_text,
 )
 from napepro_hud_win import HintHUD
 
@@ -53,20 +53,26 @@ def log(*a):
 
 # ---------------------------------------------------------------- HID
 
-def find_raw_path():
-    for d in hid.enumerate(KEYCHRON_VID, 0):
-        if d.get("usage_page") == RAW_USAGE_PAGE and "nape" in (d.get("product_string") or "").lower():
-            return d["path"]
-    return None
+def find_raw_device():
+    """Raw HID インターフェースを探し、(製品名, パス) を返す。見つからなければ None"""
+    found = [(d.get("product_string") or "", d["path"])
+             for d in hid.enumerate(KEYCHRON_VID, 0) if d.get("usage_page") == RAW_USAGE_PAGE]
+    return pick_raw_device(found)
 
 
 def hid_loop(q):
     """デバイスからの通知を ("connect" | "layer" | "disconnect", レイヤー番号) として q に積む"""
+    waiting = False
     while True:
-        path = find_raw_path()
-        if not path:
+        device = find_raw_device()
+        if not device:
+            if not waiting:
+                log("device not found; waiting (USB or 2.4GHz receiver, not Bluetooth)")
+                waiting = True
             time.sleep(2)
             continue
+        waiting = False
+        product, path = device
         dev = hid.device()
         try:
             dev.open_path(path)
@@ -74,7 +80,7 @@ def hid_loop(q):
             log("open failed:", e)
             time.sleep(5)
             continue
-        log("connected")
+        log("connected:", product)
         q.put(("connect", None))
         last_layer = None
         try:

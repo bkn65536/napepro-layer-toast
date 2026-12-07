@@ -171,6 +171,27 @@ class LayerReport(unittest.TestCase):
         self.assertIsNone(nc.parse_layer_report(b""))
 
 
+class RawDevice(unittest.TestCase):
+    def test_usb_and_receiver_are_candidates(self):
+        self.assertIsNotNone(nc.raw_device_rank("Keychron Nape Pro"))
+        self.assertIsNotNone(nc.raw_device_rank("Keychron Link-KM"))
+
+    def test_other_keychron_devices_are_ignored(self):
+        self.assertIsNone(nc.raw_device_rank("Keychron Q1 Pro"))
+        self.assertIsNone(nc.raw_device_rank(""))
+        self.assertIsNone(nc.raw_device_rank(None))
+
+    def test_trackball_itself_wins_over_receiver(self):
+        self.assertLess(nc.raw_device_rank("Keychron Nape Pro"), nc.raw_device_rank("Keychron Link-KM"))
+
+    def test_pick_raw_device(self):
+        found = [("Keychron Q1 Pro", "kbd"), ("Keychron Link-KM", "dongle"), ("Keychron Nape Pro", "usb")]
+        self.assertEqual(nc.pick_raw_device(found), ("Keychron Nape Pro", "usb"))
+        self.assertEqual(nc.pick_raw_device(found[:2]), ("Keychron Link-KM", "dongle"))
+        self.assertIsNone(nc.pick_raw_device(found[:1]))
+        self.assertIsNone(nc.pick_raw_device([]))
+
+
 class Loading(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
