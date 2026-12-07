@@ -47,7 +47,7 @@ from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, toast_text,
+    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, pick_raw_device, toast_text,
 )
 from napepro_hud_mac import HintHUD
 
@@ -98,17 +98,17 @@ def load_hidapi():
     return lib
 
 
-def find_raw_path(lib):
+def find_raw_device(lib):
+    """Raw HID インターフェースを探し、(製品名, パス) を返す。見つからなければ None"""
     head = lib.hid_enumerate(KEYCHRON_VID, 0)
-    cur, path = head, None
+    cur, found = head, []
     while cur:
         d = cur.contents
-        if d.usage_page == RAW_USAGE_PAGE and "nape" in (d.product_string or "").lower():
-            path = d.path
-            break
+        if d.usage_page == RAW_USAGE_PAGE:
+            found.append((d.product_string or "", d.path))
         cur = d.next
     lib.hid_free_enumeration(head)
-    return path
+    return pick_raw_device(found)
 
 
 # ---------------------------------------------------------------- toast window
@@ -227,17 +227,23 @@ class Controller:
 
 def hid_loop(lib, ctl):
     buf = ctypes.create_string_buffer(64)
+    waiting = False
     while True:
-        path = find_raw_path(lib)
-        if not path:
+        device = find_raw_device(lib)
+        if not device:
+            if not waiting:
+                print("! Nape Pro が見つかりません。USB か 2.4GHz レシーバーでの接続を待ちます（Bluetooth は非対応）", flush=True)
+                waiting = True
             time.sleep(2)
             continue
+        waiting = False
+        product, path = device
         dev = lib.hid_open_path(path)
         if not dev:
             print("! Nape Pro を開けません（入力監視の許可が必要かもしれません）。5秒後に再試行", flush=True)
             time.sleep(5)
             continue
-        print("+ Nape Pro に接続しました", flush=True)
+        print(f"+ 接続しました: {product}", flush=True)
         AppHelper.callAfter(ctl.on_connect)
         last_layer = None
         while True:
