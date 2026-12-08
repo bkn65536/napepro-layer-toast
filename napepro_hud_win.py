@@ -9,9 +9,12 @@ Nape Pro Layer Toast: Windows のヒント窓（簡易描画）
     hud.set_layer(None)     # 消す
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
 
+窓はマウス操作を下のアプリへ素通しする。ポインタが重なっている間は薄くなり、下の内容が見える
+（濃さは hint_hover_opacity）。
+
 tkinter の Canvas で描くため、macOS 版より簡素になる:
   - 左へ溶ける帯は単色の帯になる
-  - 発光、背景のぼかし、文字の傾き、滑り込みの動きはない
+  - 発光、背景のぼかし、文字の傾き、滑り込みの動きはない（濃さもフェードせず、すぐ切り替わる）
   - 窓全体が同じ薄さになる（hint_opacity は文字にも効く）
 """
 from __future__ import annotations
@@ -20,7 +23,7 @@ import tkinter as tk
 import unicodedata
 from tkinter import font as tkfont
 
-from napepro_common import hex_to_rgb, hint_view
+from napepro_common import HOVER_POLL, hex_to_rgb, hint_view, hover_factor
 
 CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
 PAPER = "#F4F2EC"
@@ -36,6 +39,7 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 SPI_GETWORKAREA = 0x0030
+HOVER_POLL_MS = int(HOVER_POLL * 1000)
 
 
 def mix(color, base, amount):
@@ -63,6 +67,9 @@ class HintHUD:
         self.cfg = cfg
         self.layer = None
         self._fonts = {}
+        self._frame = None          # 表示中の窓の (x, y, 幅, 高さ)。消えている間は None
+        self._alpha = None          # いま窓に設定してある濃さ
+        self._watching = False      # ポインタの監視が動いているか
         self.win = tk.Toplevel(root)
         self.win.withdraw()
         self.win.overrideredirect(True)
@@ -88,6 +95,7 @@ class HintHUD:
     def _refresh(self):
         view = hint_view(self.cfg, self.layer)
         if view is None:
+            self._frame = None
             self.win.withdraw()
             return
         self.canvas.delete("all")
@@ -98,10 +106,37 @@ class HintHUD:
         y = top + margin_y if self.cfg.hint_position == "top-right" else bottom - margin_y - h
         self.canvas.config(width=w, height=h)
         self.win.geometry(f"{w}x{h}+{x}+{y}")
-        self._set_attribute("-alpha", self.cfg.hint_opacity)
+        self._frame = (x, y, w, h)
+        self._alpha = self._alpha_now()
+        self._set_attribute("-alpha", self._alpha)
         self.win.deiconify()
         self.win.lift()
         self._make_click_through()
+        if not self._watching:
+            self._watching = True
+            self.root.after(HOVER_POLL_MS, self._watch_pointer)
+
+    def _watch_pointer(self):
+        """ポインタが重なったら薄くし、離れたら戻す。表示している間、一定間隔で自分を呼び直す
+
+        窓はマウス操作を素通しするので、出入りの通知は届かない。そのため位置を見に行く。
+        """
+        if self._frame is None:
+            self._watching = False
+            return
+        alpha = self._alpha_now()
+        if alpha != self._alpha:
+            self._alpha = alpha
+            self._set_attribute("-alpha", alpha)
+            self._make_click_through()  # 濃さを変えても素通しのままにする
+        self.root.after(HOVER_POLL_MS, self._watch_pointer)
+
+    def _alpha_now(self):
+        return self.cfg.hint_opacity * hover_factor(self.cfg, self._frame, self._pointer())
+
+    def _pointer(self):
+        """ポインタの位置 (x, y)。窓の位置と同じ、左上原点の画面座標"""
+        return self.win.winfo_pointerxy()
 
     def _set_attribute(self, name, value):
         try:

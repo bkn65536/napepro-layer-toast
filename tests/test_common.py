@@ -20,6 +20,7 @@ class ParseConfigDefaults(unittest.TestCase):
         self.assertEqual(cfg.hint_style, "tactical")
         self.assertEqual(cfg.hint_opacity, 0.6)
         self.assertIs(cfg.hint_blur, True)
+        self.assertEqual(cfg.hint_hover_opacity, 0.15)
         self.assertEqual(cfg.hint_position, "bottom-right")
         self.assertEqual(cfg.hints, {})
         self.assertEqual(cfg.colors, {})
@@ -115,10 +116,52 @@ class ParseStyleOptions(unittest.TestCase):
         self.assertIs(cfg.hint_blur, True)
         self.assertEqual(len(cfg.warnings), 1)
 
+    def test_hover_opacity(self):
+        for value in (0, 0.3, 1):
+            cfg = nc.parse_config({"hint_hover_opacity": value})
+            self.assertEqual(cfg.hint_hover_opacity, value)
+            self.assertEqual(cfg.warnings, ())
+
+    def test_hover_opacity_is_clamped(self):
+        low = nc.parse_config({"hint_hover_opacity": -0.5})
+        self.assertEqual(low.hint_hover_opacity, 0.0)
+        self.assertEqual(len(low.warnings), 1)
+        high = nc.parse_config({"hint_hover_opacity": 2})
+        self.assertEqual(high.hint_hover_opacity, 1.0)
+        self.assertEqual(len(high.warnings), 1)
+
+    def test_hover_opacity_wrong_type_falls_back(self):
+        for bad in ("0.5", True, None):
+            cfg = nc.parse_config({"hint_hover_opacity": bad})
+            self.assertEqual(cfg.hint_hover_opacity, 0.15)
+            self.assertEqual(len(cfg.warnings), 1)
+
     def test_colors(self):
         cfg = nc.parse_config({"colors": {"1": "#f2b13e", "2": "red", "x": "#000000", "3": "#12345"}})
         self.assertEqual(cfg.colors, {1: "#F2B13E"})
         self.assertEqual(len(cfg.warnings), 3)
+
+
+class HoverFactor(unittest.TestCase):
+    FRAME = (100, 200, 300, 150)    # x, y, 幅, 高さ
+
+    def setUp(self):
+        self.cfg = nc.parse_config({"hint_hover_opacity": 0.25})
+
+    def test_pointer_inside_gives_hover_opacity(self):
+        self.assertEqual(nc.hover_factor(self.cfg, self.FRAME, (250, 275)), 0.25)
+
+    def test_pointer_outside_gives_one(self):
+        for point in ((99, 275), (400, 275), (250, 199), (250, 350)):
+            self.assertEqual(nc.hover_factor(self.cfg, self.FRAME, point), 1.0)
+
+    def test_corners_inside_the_frame_count(self):
+        for point in ((100, 200), (399, 349)):
+            self.assertEqual(nc.hover_factor(self.cfg, self.FRAME, point), 0.25)
+
+    def test_unknown_frame_or_pointer_gives_one(self):
+        self.assertEqual(nc.hover_factor(self.cfg, None, (250, 275)), 1.0)
+        self.assertEqual(nc.hover_factor(self.cfg, self.FRAME, None), 1.0)
 
 
 class Views(unittest.TestCase):

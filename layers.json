@@ -70,5 +70,6 @@
   "hint_style": "tactical",
   "hint_opacity": 0.6,
   "hint_blur": true,
+  "hint_hover_opacity": 0.15,
   "hint_position": "bottom-right"
 }

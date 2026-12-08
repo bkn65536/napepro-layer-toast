@@ -9,6 +9,9 @@ Nape Pro Layer Toast: macOS のヒント窓
     hud.set_layer(None)     # 消す
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
 
+窓はマウス操作を下のアプリへ素通しする。ポインタが重なっている間は薄くなり、下の内容が見える
+（濃さは hint_hover_opacity）。
+
 描画は AppKit だけで行う（Quartz のラッパーは不要）。
 座標は左上原点（isFlipped）で、寸法は docs/mockups/hint-overlay.html に合わせてある。
 """
@@ -20,7 +23,7 @@ import unicodedata
 
 from AppKit import (
     NSAffineTransform, NSAnimationContext, NSAppearance, NSAttributedString, NSBackingStoreBuffered,
-    NSBezierPath, NSBitmapImageFileTypePNG, NSColor, NSColorSpace, NSFont, NSFontAttributeName,
+    NSBezierPath, NSBitmapImageFileTypePNG, NSColor, NSColorSpace, NSEvent, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSGradient, NSGraphicsContext, NSImage, NSKernAttributeName, NSPanel,
     NSScreen, NSShadow, NSShadowAttributeName, NSStatusWindowLevel, NSView, NSVisualEffectBlendingModeBehindWindow,
     NSVisualEffectMaterialHUDWindow, NSVisualEffectStateActive, NSVisualEffectView,
@@ -31,13 +34,15 @@ from AppKit import (
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
 
-from napepro_common import hex_to_rgb, hint_view
+from napepro_common import HOVER_POLL, hex_to_rgb, hint_view, hover_factor
 
 SKEW = math.tan(math.radians(9))    # tactical の傾き
 ROW_STAGGER = 0.03                  # 行ごとの滑り込みの遅れ（秒）
 ROW_SLIDE = 0.26                    # 1行の滑り込みにかける時間（秒）
 ROW_SHIFT = 14.0                    # 滑り込みの開始位置（右へ何 px ずらすか）
 BLUR_SCRIM = 0.7                    # ぼかし有効時、ぼかし自体が暗いぶん背景色を薄める係数
+SHOW_FADE = 0.14                    # 出るときのフェード（秒）
+HOVER_FADE = 0.15                   # ポインタが重なる・離れるときのフェード（秒）
 
 PAPER = "#F4F2EC"
 DIN_COND = ("DINCondensed-Bold", "AvenirNextCondensed-Bold")
@@ -45,6 +50,12 @@ DIN_ALT = ("DINAlternate-Bold", "AvenirNextCondensed-Bold")
 SANS_W5 = ("HiraginoSans-W5", "HiraKakuProN-W6")
 SANS_W6 = ("HiraginoSans-W6", "HiraKakuProN-W6")
 MINCHO = ("HiraMinProN-W6", "HiraMinPro-W6")
+
+
+def pointer_location():
+    """ポインタの位置 (x, y)。窓の frame と同じ、左下原点の画面座標"""
+    point = NSEvent.mouseLocation()
+    return point.x, point.y
 
 
 # ---------------------------------------------------------------- 描画の小道具
@@ -482,6 +493,8 @@ class HintHUD:
         self._anim_len = 0.0
         self._token = 0             # 古いタイマーを無効にするための世代番号
         self._backdrop = None       # render_png 用の背景色
+        self._hover = 1.0           # 窓の濃さの倍率。ポインタが重なっている間だけ 1 より小さい
+        self._watch_token = 0       # 古いポインタ監視を止めるための世代番号
 
         panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, 200, 100),
@@ -576,8 +589,11 @@ class HintHUD:
 
         if not self._shown:
             self._shown = True
+            self._hover = self._hover_now()
             self.panel.orderFrontRegardless()
-            self._fade_to(1.0, 0.14)
+            self._fade_to(self._hover, SHOW_FADE)
+            self._watch_token += 1
+            AppHelper.callLater(HOVER_POLL, self._watch_pointer, self._watch_token)
 
     def _hide(self):
         self.style = None
@@ -592,6 +608,24 @@ class HintHUD:
     def _order_out(self, token):
         if token == self._token and not self._shown:
             self.panel.orderOut_(None)
+
+    def _watch_pointer(self, token):
+        """ポインタが重なったら薄くし、離れたら戻す。表示している間、一定間隔で自分を呼び直す
+
+        窓はマウス操作を素通しするので、出入りの通知は届かない。そのため位置を見に行く。
+        """
+        if token != self._watch_token or not self._shown:
+            return
+        factor = self._hover_now()
+        if factor != self._hover:
+            self._hover = factor
+            self._fade_to(factor, HOVER_FADE)
+        AppHelper.callLater(HOVER_POLL, self._watch_pointer, token)
+
+    def _hover_now(self):
+        frame = self.panel.frame()
+        return hover_factor(self.cfg, (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height),
+                            pointer_location())
 
     def _fade_to(self, alpha, seconds):
         NSAnimationContext.beginGrouping()
