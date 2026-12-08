@@ -30,6 +30,8 @@ DEFAULT_STYLE = "tactical"
 DEFAULT_POSITION = "bottom-right"
 DEFAULT_OPACITY = 0.6
 MIN_OPACITY, MAX_OPACITY = 0.2, 1.0
+DEFAULT_HOVER_OPACITY = 0.15    # ポインタが重なっている間の濃さ（通常時に対する割合）
+HOVER_POLL = 0.1                # ポインタの位置を確かめる間隔（秒）
 DEFAULT_DURATION = 1.0
 
 # レイヤー番号の下1桁で決まる既定の色
@@ -55,6 +57,7 @@ class Config:
     hint_style: str = DEFAULT_STYLE
     hint_opacity: float = DEFAULT_OPACITY
     hint_blur: bool = True
+    hint_hover_opacity: float = DEFAULT_HOVER_OPACITY
     hint_position: str = DEFAULT_POSITION
     colors: dict = field(default_factory=dict)      # 1 -> "#F2B13E"
     warnings: tuple = ()
@@ -169,6 +172,14 @@ def parse_config(raw) -> Config:
         warn("hint_blur は true か false で書いてください")
         blur = True
 
+    hover = raw.get("hint_hover_opacity", DEFAULT_HOVER_OPACITY)
+    if not _is_number(hover):
+        warn("hint_hover_opacity は数値で書いてください")
+        hover = DEFAULT_HOVER_OPACITY
+    elif not 0.0 <= hover <= 1.0:
+        warn("hint_hover_opacity は 0〜1 の範囲に丸めました")
+        hover = min(1.0, max(0.0, hover))
+
     return Config(
         names=names,
         show_gesture_scroll=bool(raw.get("show_gesture_scroll", True)),
@@ -177,6 +188,7 @@ def parse_config(raw) -> Config:
         hint_style=style,
         hint_opacity=float(opacity),
         hint_blur=blur,
+        hint_hover_opacity=float(hover),
         hint_position=position,
         colors=_parse_colors(raw["colors"], warn) if "colors" in raw else {},
         warnings=tuple(warnings),
@@ -250,6 +262,19 @@ def hint_view(cfg: Config, layer) -> Optional[HintView]:
         color=layer_color(cfg, layer),
         rows=rows,
     )
+
+
+def hover_factor(cfg: Config, frame, pointer) -> float:
+    """ヒント窓の濃さに掛ける倍率。ポインタが窓に重なっていれば hint_hover_opacity、それ以外は 1.0
+
+    frame は窓の (x, y, 幅, 高さ)、pointer は同じ座標系の (x, y)。どちらかが分からなければ None を渡す。
+    """
+    if frame is None or pointer is None:
+        return 1.0
+    x, y, w, h = frame
+    px, py = pointer
+    inside = x <= px < x + w and y <= py < y + h
+    return cfg.hint_hover_opacity if inside else 1.0
 
 
 def toast_text(cfg: Config, layer: int) -> str:
