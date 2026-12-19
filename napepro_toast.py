@@ -48,7 +48,7 @@ from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
+    ConfigError, ConfigWatcher, DeviceState, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
     pick_raw_device, toast_text,
 )
 from napepro_hud_mac import HintHUD
@@ -268,7 +268,8 @@ def hid_loop(lib, ctl):
             continue
         print(f"+ 接続しました: {product}", flush=True)
         AppHelper.callAfter(ctl.on_connect)
-        prev = None
+        # 接続直後はレイヤー 0 にいるものとして扱う（on_connect と同じ前提）。DPI の段階はまだ分からない
+        prev = DeviceState(layer=0, dpi=None)
         while True:
             n = lib.hid_read_timeout(dev, buf, len(buf), 500)
             if n < 0:
@@ -277,7 +278,7 @@ def hid_loop(lib, ctl):
             if n == 0:
                 continue
             reports = [buf.raw[:n]]
-            # 直後に連続して来るレポートをまとめ、最後のレイヤー通知だけ使う
+            # 直後に連続して来るレポートをまとめ、最後の状態通知（a3）だけ使う
             while True:
                 m = lib.hid_read_timeout(dev, buf, len(buf), 25)
                 if m <= 0:

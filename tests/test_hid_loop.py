@@ -27,14 +27,19 @@ READS = [
     [0xA3, 0x01, 0x02, 0x02, 0x5A], [],
 ]
 
+# 接続直後、Base のまま DPI ボタンを押した（a3 01 02 03）。レイヤーは接続時の前提（0）と同じなので何も出さない
+READS_DPI_FIRST_ON_BASE = [
+    [0xA3, 0x01, 0x02, 0x03, 0x5A], [],
+]
+
 
 class StopLoop(Exception):
     """偽のレポートを読み切ったら hid_loop を抜ける"""
 
 
 class FakeWinDevice:
-    def __init__(self):
-        self.reads = [list(r) for r in READS]
+    def __init__(self, reads=READS):
+        self.reads = [list(r) for r in reads]
 
     def open_path(self, path):
         pass
@@ -72,10 +77,25 @@ class WinHidLoop(unittest.TestCase):
             items.append(q.get())
         self.assertEqual(items, [("connect", None), ("layer", 2), ("dpi", 3), ("layer", 0)])
 
+    def test_dpi_press_right_after_connect_on_base_is_silent(self):
+        class DpiFirstHid:
+            @staticmethod
+            def device():
+                return FakeWinDevice(READS_DPI_FIRST_ON_BASE)
+
+        toast_win.hid = DpiFirstHid
+        q = queue.Queue()
+        with self.assertRaises(StopLoop):
+            toast_win.hid_loop(q)
+        items = []
+        while not q.empty():
+            items.append(q.get())
+        self.assertEqual(items, [("connect", None)])
+
 
 class FakeMacLib:
-    def __init__(self):
-        self.reads = [bytes(r) for r in READS]
+    def __init__(self, reads=READS):
+        self.reads = [bytes(r) for r in reads]
 
     def hid_open_path(self, path):
         return 1
@@ -108,6 +128,16 @@ class MacHidLoop(unittest.TestCase):
         with self.assertRaises(StopLoop):
             toast_mac.hid_loop(FakeMacLib(), Ctl())
         self.assertEqual(self.calls, [("on_connect", ()), ("on_layer", (2,)), ("on_dpi", (3,)), ("on_layer", (0,))])
+
+    def test_dpi_press_right_after_connect_on_base_is_silent(self):
+        class Ctl:
+            def on_connect(self): pass
+            def on_layer(self, layer): pass
+            def on_dpi(self, dpi): pass
+
+        with self.assertRaises(StopLoop):
+            toast_mac.hid_loop(FakeMacLib(READS_DPI_FIRST_ON_BASE), Ctl())
+        self.assertEqual(self.calls, [("on_connect", ())])
 
 
 if __name__ == "__main__":
