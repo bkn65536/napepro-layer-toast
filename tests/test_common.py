@@ -314,6 +314,26 @@ class HintGroupTest(unittest.TestCase):
         self.assertEqual([hud.work for hud in self.open_huds()], [SCREEN_A.work])
         self.assertTrue(huds[1].closed)
 
+    def test_screens_changed_same_list_keeps_pointer_screen(self):
+        group = self.make("pointer")
+        hud = self.open_huds()[0]
+        self.pointer = (150, 50)
+        self.screens = [SCREEN_A, SCREEN_B]     # 中身は同じ並びの別のリスト
+        group.screens_changed()
+        self.assertEqual(hud.moves, [])
+        self.assertEqual(hud.work, SCREEN_A.work)
+        self.assertEqual(len(self.made), 1)
+        self.assertFalse(hud.closed)
+
+    def test_screens_changed_retargets_when_list_changes(self):
+        group = self.make("pointer")
+        hud = self.open_huds()[0]
+        self.pointer = (150, 50)
+        self.screens = [SCREEN_A, SCREEN_B, nc.ScreenInfo(frame=(200, 0, 100, 100), work=(200, 0, 100, 90))]
+        group.screens_changed()
+        self.assertEqual(hud.moves, [SCREEN_B.work])
+        self.assertEqual(len(self.made), 1)
+
     def test_mode_change_on_reload(self):
         group = self.make("main")
         group.set_layer(1)

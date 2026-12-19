@@ -356,6 +356,7 @@ class HintGroup:
         self._get_screens = get_screens
         self._get_pointer = get_pointer
         self._huds = []     # [(窓, いま置いている作業領域), ...]
+        self._screens = None    # 最後に出す画面を決めたときの画面の並び
         self._retarget()
 
     def apply_config(self, cfg):
@@ -377,12 +378,18 @@ class HintGroup:
             self._retarget()
 
     def screens_changed(self):
-        """画面構成が変わったときに OS 側が呼ぶ。何も変わっていなければ何もしない"""
-        self._retarget()
+        """OS 側が一定間隔で呼ぶ。画面の並びが最後に出す画面を決めたときと同じなら何もしない
+
+        同じならポインタも見直さない（pointer で、レイヤー切替や設定の再読み込みまで画面を変えないため）。
+        """
+        if list(self._get_screens()) != self._screens:
+            self._retarget()
 
     def _retarget(self):
         """出す画面を決め直し、窓の数と位置を合わせる"""
-        screens = target_screens(self.cfg.hint_display, self._get_screens(), self._get_pointer())
+        all_screens = self._get_screens()
+        self._screens = list(all_screens)
+        screens = target_screens(self.cfg.hint_display, all_screens, self._get_pointer())
         works = [screen.work for screen in screens]
         while len(self._huds) > len(works):
             hud, _ = self._huds.pop()
