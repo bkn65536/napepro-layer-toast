@@ -342,6 +342,97 @@ def target_screens(mode, screens, pointer) -> list:
     return [screens[0]]
 
 
+class HintGroup:
+    """ヒント窓を、表示モード（hint_display）に合わせて画面ごとに持つ
+
+    窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
+    get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
+    """
+
+    def __init__(self, cfg, make_hud, get_screens, get_pointer):
+        self.cfg = cfg
+        self.layer = None
+        self._make_hud = make_hud
+        self._get_screens = get_screens
+        self._get_pointer = get_pointer
+        self._huds = []     # [(窓, いま置いている作業領域), ...]
+        self._retarget()
+
+    def apply_config(self, cfg):
+        self.cfg = cfg
+        self._retarget()
+        for hud, _ in self._huds:
+            hud.apply_config(cfg)
+
+    def set_layer(self, layer):
+        self.layer = layer
+        if self.cfg.hint_display in ("pointer", "follow"):
+            self._retarget()
+        for hud, _ in self._huds:
+            hud.set_layer(layer)
+
+    def poll_pointer(self):
+        """OS 側が一定間隔で呼ぶ。follow のときだけ、ポインタのある画面へ窓を移す"""
+        if self.cfg.hint_display == "follow":
+            self._retarget()
+
+    def screens_changed(self):
+        """画面構成が変わったときに OS 側が呼ぶ。何も変わっていなければ何もしない"""
+        self._retarget()
+
+    def _retarget(self):
+        """出す画面を決め直し、窓の数と位置を合わせる"""
+        screens = target_screens(self.cfg.hint_display, self._get_screens(), self._get_pointer())
+        works = [screen.work for screen in screens]
+        while len(self._huds) > len(works):
+            hud, _ = self._huds.pop()
+            hud.close()
+        for i, work in enumerate(works):
+            if i < len(self._huds):
+                hud, current = self._huds[i]
+                if current != work:
+                    hud.move_to(work)
+                    self._huds[i] = (hud, work)
+            else:
+                hud = self._make_hud(self.cfg, work)
+                hud.set_layer(self.layer)
+                self._huds.append((hud, work))
+
+
+class ToastGroup:
+    """トーストを、表示モード（toast_display）に合わせて画面ごとに出す
+
+    窓は make_toast(duration) で作る。窓は duration 属性 / show(text, work) / close() を持つ。
+    """
+
+    def __init__(self, mode, duration, make_toast, get_screens, get_pointer):
+        self.mode = mode
+        self._duration = duration
+        self._make_toast = make_toast
+        self._get_screens = get_screens
+        self._get_pointer = get_pointer
+        self._toasts = []
+
+    @property
+    def duration(self):
+        return self._duration
+
+    @duration.setter
+    def duration(self, value):
+        self._duration = value
+        for toast in self._toasts:
+            toast.duration = value
+
+    def show(self, text):
+        screens = target_screens(self.mode, self._get_screens(), self._get_pointer())
+        while len(self._toasts) > len(screens):
+            self._toasts.pop().close()
+        while len(self._toasts) < len(screens):
+            self._toasts.append(self._make_toast(self._duration))
+        for toast, screen in zip(self._toasts, screens):
+            toast.show(text, screen.work)
+
+
 def toast_text(cfg: Config, layer: int) -> str:
     """レイヤー切替トーストの文字列"""
     name = cfg.names.get(str(layer))
