@@ -1,7 +1,7 @@
 """
 Nape Pro Layer Toast: OS に依存しない共通処理
 
-設定ファイル (layers.json) の読込・検証・再読込、レイヤーの色の割当、
+設定ファイル (layers.json) の読込・検証・再読込・値の書き換え、レイヤーの色の割当、
 ヒント表示用のデータ生成、Raw HID レポートの解析を受け持つ。
 標準ライブラリだけで動き、GUI には触れない。
 """
@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -59,6 +60,7 @@ class Config:
     names: dict = field(default_factory=dict)       # "1" -> "Nav"
     show_gesture_scroll: bool = True
     show_dpi: bool = True
+    show_hints: bool = True
     duration: float = DEFAULT_DURATION
     hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
     hint_style: str = DEFAULT_STYLE
@@ -81,6 +83,36 @@ class HintView:
     name: str       # "Nav"（名前がなければ "Layer 1"）
     color: str      # "#F2B13E"
     rows: tuple     # (("M1", "コピー"), ...)
+
+
+@dataclass(frozen=True)
+class MenuToggle:
+    """メニューのオン／オフの項目。key は Config の属性名と layers.json のキー"""
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
+class MenuChoice:
+    """メニューの選択肢の項目（サブメニュー）。options は ((値, 表示名), ...)"""
+    key: str
+    label: str
+    options: tuple
+
+
+DISPLAY_LABELS = {"main": "メイン", "pointer": "ポインタのある画面", "follow": "ポインタに追従", "all": "全部の画面"}
+
+# メニューバー／タスクトレイのメニュー。None は区切り線。Quit は OS 側で最後に足す
+MENU_ITEMS = (
+    MenuToggle("show_hints", "ヒントを表示"),
+    MenuChoice("hint_style", "スタイル", tuple((style, style) for style in STYLES)),
+    MenuChoice("hint_position", "表示位置", (("bottom-right", "右下"), ("top-right", "右上"))),
+    MenuChoice("hint_display", "ヒントを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in HINT_DISPLAYS)),
+    None,
+    MenuChoice("toast_display", "トーストを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in TOAST_DISPLAYS)),
+    MenuToggle("show_dpi", "DPI のトースト"),
+    MenuToggle("show_gesture_scroll", "ジェスチャー・スクロールのトースト"),
+)
 
 
 def _is_number(value):
@@ -171,6 +203,11 @@ def parse_config(raw) -> Config:
         warn("show_dpi は true か false で書いてください")
         show_dpi = True
 
+    show_hints = raw.get("show_hints", True)
+    if not isinstance(show_hints, bool):
+        warn("show_hints は true か false で書いてください")
+        show_hints = True
+
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
         warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
@@ -216,6 +253,7 @@ def parse_config(raw) -> Config:
         names=names,
         show_gesture_scroll=show_gesture_scroll,
         show_dpi=show_dpi,
+        show_hints=show_hints,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -240,6 +278,114 @@ def load_config(path) -> Config:
     except (OSError, ValueError) as e:
         raise ConfigError(f"{path} を読めません: {e}") from e
     return parse_config(raw)
+
+
+# JSON の文字列・数値・true / false / null の値
+_JSON_SCALAR = r'(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)'
+
+
+def _loads_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _insert_top_level(text, key, literal):
+    """最後の } の前に "key": literal を足す。字下げと改行コードはファイルに合わせる"""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    end = text.rstrip().rfind("}")
+    head = text[:end].rstrip()
+    tail = text[end:]
+    entry = f"{json.dumps(key, ensure_ascii=False)}: {literal}"
+    if head.endswith("{"):
+        return f"{head}{newline}  {entry}{newline}{tail}"
+    m = re.search(r'^([ \t]+)"', text, re.M)
+    indent = m.group(1) if m else "  "
+    return f"{head},{newline}{indent}{entry}{newline}{tail}"
+
+
+def replace_top_level_value(text, key, value) -> str:
+    """設定ファイルの中身 text の、最上位の key の値だけを value に変えた文字列を返す
+
+    ほかの行（空白・改行・並び）はそのまま残す。key がなければ最後の } の前に足す。
+    書き換えたあとに読み直し、key の変更だけが入っていることを確かめる。できなければ ConfigError。
+    """
+    try:
+        old = json.loads(text)
+    except ValueError as e:
+        raise ConfigError(f"JSON として読めません: {e}") from e
+    if not isinstance(old, dict):
+        raise ConfigError("設定の最上位はオブジェクト（{ ... }）で書いてください")
+    expected = dict(old)
+    expected[key] = value
+    literal = json.dumps(value, ensure_ascii=False)
+    if key in old:
+        pattern = re.compile(r'("' + re.escape(key) + r'"\s*:\s*)' + _JSON_SCALAR)
+        for m in pattern.finditer(text):
+            new = text[:m.start()] + m.group(1) + literal + text[m.end():]
+            if _loads_or_none(new) == expected:
+                return new
+        raise ConfigError(f"{key} の値を書き換えられません")
+    new = _insert_top_level(text, key, literal)
+    if _loads_or_none(new) != expected:
+        raise ConfigError(f"{key} を書き足せません")
+    return new
+
+
+def save_config_value(path, key, value):
+    """設定ファイルの key の値を value にして保存する。値の部分だけを書き換え、ほかの行は変えない
+
+    ファイルがなければ {"key": value} だけのファイルを作る。
+    読めない・JSON が壊れている・書けないときは、ファイルに触れずに ConfigError を出す。
+    """
+    path = os.path.realpath(path)    # シンボリックリンクはリンク先を書き換え、リンクそのものは残す
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = None
+    except OSError as e:
+        raise ConfigError(f"{path} を読めません: {e}") from e
+    if text is None:
+        new = json.dumps({key: value}, ensure_ascii=False, indent=2) + "\n"
+    else:
+        new = replace_top_level_value(text, key, value)
+        if new == text:
+            return    # 変わらないなら書かない（読み直しでヒントのアニメーションをやり直さないため）
+    # 書きかけのファイルを読み直しに拾われないよう、一時ファイルに書いてから置き換える
+    folder = os.path.dirname(path)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".layers-", suffix=".tmp")
+    except OSError as e:
+        raise ConfigError(f"{path} に書けません: {e}") from e
+    try:
+        try:
+            f = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            f.write(new)
+        try:
+            if text is not None:
+                mode = os.stat(path).st_mode & 0o777    # 元のファイルの権限を引き継ぐ
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                mode = 0o666 & ~umask    # 新しく作るファイルは、ふつうの作り方と同じ権限にする
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            raise ConfigError(f"{path} に書けません: {e}") from e
+        raise
 
 
 class ConfigWatcher:
@@ -358,6 +504,7 @@ class HintGroup:
 
     窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
+    cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
     """
 
     def __init__(self, cfg, make_hud, get_screens, get_pointer):
@@ -371,17 +518,24 @@ class HintGroup:
         self._retarget()
 
     def apply_config(self, cfg):
+        was_shown = self.cfg.show_hints
         self.cfg = cfg
         self._retarget()
         for hud, _ in self._huds:
             hud.apply_config(cfg)
+            if cfg.show_hints != was_shown:
+                hud.set_layer(self._shown_layer())
 
     def set_layer(self, layer):
         self.layer = layer
         if self.cfg.hint_display in ("pointer", "follow"):
             self._retarget()
         for hud, _ in self._huds:
-            hud.set_layer(layer)
+            hud.set_layer(self._shown_layer())
+
+    def _shown_layer(self):
+        """窓に渡すレイヤー。show_hints が false のあいだは None（隠す）"""
+        return self.layer if self.cfg.show_hints else None
 
     def poll_pointer(self):
         """OS 側が一定間隔で呼ぶ。follow のときだけ、ポインタのある画面へ窓を移す"""
@@ -413,7 +567,7 @@ class HintGroup:
                     self._huds[i] = (hud, work)
             else:
                 hud = self._make_hud(self.cfg, work)
-                hud.set_layer(self.layer)
+                hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -77,6 +78,17 @@ class ParseConfigDefaults(unittest.TestCase):
     def test_show_dpi_must_be_bool(self):
         cfg = nc.parse_config({"show_dpi": "no"})
         self.assertIs(cfg.show_dpi, True)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_show_hints(self):
+        self.assertIs(nc.parse_config({}).show_hints, True)
+        cfg = nc.parse_config({"show_hints": False})
+        self.assertIs(cfg.show_hints, False)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_show_hints_must_be_bool(self):
+        cfg = nc.parse_config({"show_hints": "no"})
+        self.assertIs(cfg.show_hints, True)
         self.assertEqual(len(cfg.warnings), 1)
 
     def test_top_level_must_be_object(self):
@@ -363,6 +375,28 @@ class HintGroupTest(unittest.TestCase):
         group.apply_config(nc.parse_config({"hint_display": "main"}))
         self.assertEqual(len(self.open_huds()), 1)
 
+    def test_show_hints_false_hides_every_window(self):
+        group = self.make("all")
+        group.set_layer(1)
+        group.apply_config(nc.parse_config({"hint_display": "all", "show_hints": False}))
+        huds = self.open_huds()
+        self.assertEqual(len(huds), 2)
+        self.assertTrue(all(hud.layer is None for hud in huds))
+        group.set_layer(2)                  # 隠しているあいだもレイヤーは覚えておく
+        self.assertTrue(all(hud.layer is None for hud in huds))
+        self.assertEqual(group.layer, 2)
+        group.apply_config(nc.parse_config({"hint_display": "all"}))
+        self.assertTrue(all(hud.layer == 2 for hud in huds))
+
+    def test_new_window_stays_hidden_while_show_hints_false(self):
+        group = self.make("main")
+        group.set_layer(1)
+        group.apply_config(nc.parse_config({"show_hints": False}))
+        group.apply_config(nc.parse_config({"hint_display": "all", "show_hints": False}))
+        huds = self.open_huds()
+        self.assertEqual(len(huds), 2)
+        self.assertTrue(all(hud.layer is None for hud in huds))
+
 
 class FakeToast:
     """ToastGroup のテスト用の窓"""
@@ -423,6 +457,55 @@ class ToastGroupTest(unittest.TestCase):
         group.mode = "main"
         group.show("y")
         self.assertEqual(len([toast for toast in self.made if not toast.closed]), 1)
+
+
+class MenuItems(unittest.TestCase):
+    ALLOWED = {
+        "hint_style": nc.STYLES,
+        "hint_position": nc.POSITIONS,
+        "hint_display": nc.HINT_DISPLAYS,
+        "toast_display": nc.TOAST_DISPLAYS,
+    }
+
+    def entries(self):
+        return [item for item in nc.MENU_ITEMS if item is not None]
+
+    def test_keys_are_config_attributes(self):
+        cfg = nc.parse_config({})
+        for item in self.entries():
+            self.assertTrue(hasattr(cfg, item.key), item.key)
+
+    def test_toggles_are_bool_settings(self):
+        cfg = nc.parse_config({})
+        toggles = [item for item in self.entries() if isinstance(item, nc.MenuToggle)]
+        self.assertEqual([item.key for item in toggles], ["show_hints", "show_dpi", "show_gesture_scroll"])
+        for item in toggles:
+            self.assertIsInstance(getattr(cfg, item.key), bool)
+
+    def test_choice_values_match_validation(self):
+        choices = [item for item in self.entries() if isinstance(item, nc.MenuChoice)]
+        self.assertEqual([item.key for item in choices],
+                         ["hint_style", "hint_position", "hint_display", "toast_display"])
+        for item in choices:
+            self.assertEqual(tuple(value for value, _ in item.options), self.ALLOWED[item.key])
+
+    def test_every_choice_parses_without_warning(self):
+        for item in self.entries():
+            if isinstance(item, nc.MenuChoice):
+                for value, _ in item.options:
+                    cfg = nc.parse_config({item.key: value})
+                    self.assertEqual(getattr(cfg, item.key), value)
+                    self.assertEqual(cfg.warnings, ())
+
+    def test_labels(self):
+        labels = [None if item is None else item.label for item in nc.MENU_ITEMS]
+        self.assertEqual(labels, ["ヒントを表示", "スタイル", "表示位置", "ヒントを出す画面", None,
+                                  "トーストを出す画面", "DPI のトースト", "ジェスチャー・スクロールのトースト"])
+        position = next(item for item in nc.MENU_ITEMS if item is not None and item.key == "hint_position")
+        self.assertEqual(position.options, (("bottom-right", "右下"), ("top-right", "右上")))
+        display = next(item for item in nc.MENU_ITEMS if item is not None and item.key == "hint_display")
+        self.assertEqual([label for _, label in display.options],
+                         ["メイン", "ポインタのある画面", "ポインタに追従", "全部の画面"])
 
 
 class HoverFactor(unittest.TestCase):
@@ -572,6 +655,159 @@ class RawDevice(unittest.TestCase):
         self.assertEqual(nc.pick_raw_device(found[:2]), ("Keychron Link-KM", "dongle"))
         self.assertIsNone(nc.pick_raw_device(found[:1]))
         self.assertIsNone(nc.pick_raw_device([]))
+
+
+# 最上位のキーと同じ文字列が、入れ子のオブジェクト・names の値・hints の行にも出てくる設定
+SAMPLE_TEXT = """{
+  "names": {
+    "0": "hint_style"
+  },
+  "extra": {"hint_style": "plain"},
+  "show_dpi": true,
+  "hints": {
+    "0": [
+      ["M1", "Ctrl"],
+      ["hint_style", "sumi"]
+    ]
+  },
+  "hint_style": "tactical"
+}
+"""
+
+
+class ReplaceTopLevelValue(unittest.TestCase):
+    def test_replaces_only_top_level_string_value(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "hint_style", "cyber")
+        self.assertEqual(new, SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+
+    def test_replaces_bool_value(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "show_dpi", False)
+        self.assertEqual(new, SAMPLE_TEXT.replace('"show_dpi": true', '"show_dpi": false'))
+
+    def test_adds_missing_key_with_same_indent(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "show_hints", False)
+        self.assertEqual(new, SAMPLE_TEXT.replace('"hint_style": "tactical"\n}',
+                                                  '"hint_style": "tactical",\n  "show_hints": false\n}'))
+
+    def test_adds_to_empty_object(self):
+        self.assertEqual(nc.replace_top_level_value("{}\n", "show_dpi", False), '{\n  "show_dpi": false\n}\n')
+
+    def test_keeps_crlf(self):
+        text = '{\r\n  "a": 1\r\n}\r\n'
+        self.assertEqual(nc.replace_top_level_value(text, "show_dpi", False),
+                         '{\r\n  "a": 1,\r\n  "show_dpi": false\r\n}\r\n')
+
+    def test_broken_json_raises(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value("{ broken", "show_dpi", False)
+
+    def test_top_level_must_be_object(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value("[1, 2]", "show_dpi", False)
+
+    def test_non_scalar_value_cannot_be_replaced(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value(SAMPLE_TEXT, "hints", "x")
+
+
+class SaveConfigValue(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "layers.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def read(self):
+        with open(self.path, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def test_saves_value(self):
+        self.write(SAMPLE_TEXT)
+        nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertEqual(self.read(), SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+        self.assertEqual(nc.load_config(self.path).hint_style, "cyber")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])    # 一時ファイルを残さない
+
+    def test_creates_missing_file(self):
+        nc.save_config_value(self.path, "show_hints", False)
+        self.assertEqual(self.read(), '{\n  "show_hints": false\n}\n')
+        self.assertIs(nc.load_config(self.path).show_hints, False)
+
+    def test_broken_file_is_left_untouched(self):
+        self.write("{ broken")
+        with self.assertRaises(nc.ConfigError):
+            nc.save_config_value(self.path, "show_dpi", False)
+        self.assertEqual(self.read(), "{ broken")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+
+    def test_symlink_is_kept(self):
+        real = os.path.join(self.dir.name, "real.json")
+        with open(real, "w", encoding="utf-8", newline="") as f:
+            f.write(SAMPLE_TEXT)
+        try:
+            os.symlink(real, self.path)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("シンボリックリンクを作れない")
+        nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertTrue(os.path.islink(self.path))
+        with open(real, encoding="utf-8", newline="") as f:
+            self.assertEqual(f.read(), SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+
+    @unittest.skipIf(os.name == "nt", "Windows にはファイルの権限ビットがない")
+    def test_created_file_mode_follows_umask(self):
+        old = os.umask(0o022)
+        try:
+            nc.save_config_value(self.path, "show_hints", False)
+        finally:
+            os.umask(old)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o666 & ~0o022)
+
+    def test_same_value_does_not_rewrite(self):
+        self.write(SAMPLE_TEXT)
+        os.utime(self.path, ns=(1_000_000_000, 1_000_000_000))
+        before = os.stat(self.path).st_mtime_ns
+        nc.save_config_value(self.path, "hint_style", "tactical")
+        self.assertEqual(os.stat(self.path).st_mtime_ns, before)
+        self.assertEqual(self.read(), SAMPLE_TEXT)
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+    def test_duplicate_key_changes_last(self):
+        self.write('{\n  "show_dpi": true,\n  "show_dpi": false\n}\n')
+        nc.save_config_value(self.path, "show_dpi", True)
+        self.assertEqual(self.read(), '{\n  "show_dpi": true,\n  "show_dpi": true\n}\n')
+
+    def test_append_with_blank_line_before_brace(self):
+        self.write('{\n  "a": 1\n\n}\n')
+        nc.save_config_value(self.path, "show_dpi", False)
+        data = json.loads(self.read())
+        self.assertEqual(data, {"a": 1, "show_dpi": False})
+
+    def test_append_to_single_line_file(self):
+        self.write('{"a": 1}')
+        nc.save_config_value(self.path, "show_dpi", False)
+        self.assertEqual(json.loads(self.read()), {"a": 1, "show_dpi": False})
+        nc.load_config(self.path)
+
+    def test_write_failure_cleans_up(self):
+        self.write(SAMPLE_TEXT)
+        with mock.patch.object(nc.os, "replace", side_effect=OSError("boom")):
+            with self.assertRaises(nc.ConfigError):
+                nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertEqual(self.read(), SAMPLE_TEXT)
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+    def test_non_os_error_also_cleans_up(self):
+        self.write(SAMPLE_TEXT)
+        with mock.patch.object(nc.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
 
 
 class Loading(unittest.TestCase):

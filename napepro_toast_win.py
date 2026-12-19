@@ -16,7 +16,7 @@ layers.json に hints を書くと、今いるレイヤーのボタン割り当�
 同じフォルダに napepro_common.py と napepro_hud_win.py が必要。
 
 終了:
-    タスクトレイの NP アイコンから Quit（pystray + pillow を入れた場合）
+    タスクトレイの NP アイコンから、ヒントの表示・スタイル・表示位置・表示する画面などの切り替えと Quit（pystray + pillow を入れた場合。切り替えは layers.json に保存する）
     それ以外はタスクマネージャーで python/pythonw を終了
 
 設定 (layers.json): mac 版と共通。保存するたびに読み直すので、再起動は要らない。
@@ -37,8 +37,8 @@ except ImportError:
 
 from napepro_common import (
     GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, HintGroup, ToastGroup, dpi_changed, dpi_text, duration_arg,
-    last_state, load_config, parse_config, pick_raw_device, toast_text,
+    MENU_ITEMS, ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup, dpi_changed, dpi_text,
+    duration_arg, last_state, load_config, parse_config, pick_raw_device, save_config_value, toast_text,
 )
 from napepro_hud_win import HintHUD, screen_infos
 
@@ -171,8 +171,48 @@ class Toast:
         self.win.destroy()
 
 
-def setup_tray(root):
-    """pystray があればトレイアイコンを出す（任意）"""
+def _set_action(q, key, value):
+    def action():
+        q.put(("set", (key, value)))
+    return action
+
+
+def _toggle_action(q, get_cfg, key):
+    def action():
+        q.put(("set", (key, not getattr(get_cfg(), key))))
+    return action
+
+
+def _is_value(get_cfg, key, value):
+    def checked(_item):
+        return getattr(get_cfg(), key) == value
+    return checked
+
+
+def tray_items(pystray, q, get_cfg):
+    """MENU_ITEMS からトレイのメニュー項目を作る（Quit は含めない）
+
+    pystray のメニュー処理はトレイのスレッドで動くので、ここではファイルに触れず、
+    キューに ("set", (キー, 値)) を入れるだけにする。保存は Tk のスレッドで行う。
+    action は引数なしの関数にする（pystray は引数の数を見て渡し方を変えるため、既定値付きの lambda は使わない）。
+    """
+    items = []
+    for entry in MENU_ITEMS:
+        if entry is None:
+            items.append(pystray.Menu.SEPARATOR)
+        elif isinstance(entry, MenuToggle):
+            items.append(pystray.MenuItem(entry.label, _toggle_action(q, get_cfg, entry.key),
+                                          checked=_is_value(get_cfg, entry.key, True)))
+        else:
+            submenu = [pystray.MenuItem(label, _set_action(q, entry.key, value),
+                                        checked=_is_value(get_cfg, entry.key, value), radio=True)
+                       for value, label in entry.options]
+            items.append(pystray.MenuItem(entry.label, pystray.Menu(*submenu)))
+    return items
+
+
+def setup_tray(root, q, get_cfg):
+    """pystray があればトレイアイコンを出す（任意）。設定の切り替えと終了のメニューを付ける"""
     try:
         import pystray
         from PIL import Image, ImageDraw
@@ -182,8 +222,9 @@ def setup_tray(root):
     d = ImageDraw.Draw(img)
     d.rectangle((8, 8, 56, 56), outline="white", width=4)
     d.text((18, 22), "NP", fill="white")
-    icon = pystray.Icon("napepro-toast", img, "Nape Pro Toast",
-                        menu=pystray.Menu(pystray.MenuItem("Quit", lambda: root.after(0, root.destroy))))
+    menu = pystray.Menu(*tray_items(pystray, q, get_cfg), pystray.Menu.SEPARATOR,
+                        pystray.MenuItem("Quit", lambda: root.after(0, root.destroy)))
+    icon = pystray.Icon("napepro-toast", img, "Nape Pro Toast", menu=menu)
     threading.Thread(target=icon.run, daemon=True).start()
     return icon
 
@@ -204,6 +245,7 @@ class Controller:
         self.toast = toast
         self.hud = hud
         self.duration_override = duration_override
+        self.on_reload = None    # 設定を読み直したあとに呼ぶ（トレイのチェック表示の更新用）
 
     def handle(self, kind, value):
         if kind == "connect":
@@ -218,6 +260,17 @@ class Controller:
         elif kind == "dpi":
             if self.cfg.show_dpi:
                 self.toast.show(dpi_text(value))
+        elif kind == "set":
+            self.set_value(*value)
+
+    def set_value(self, key, value):
+        """メニューで選んだ値を layers.json に保存し、すぐに反映する（Tk のスレッドで呼ぶ）"""
+        try:
+            save_config_value(self.watcher.path, key, value)
+        except ConfigError as e:
+            print("! メニューの変更を保存できません:", e, flush=True)
+            return
+        self.poll_config()
 
     def poll_config(self):
         cfg = self.watcher.poll()
@@ -231,6 +284,8 @@ class Controller:
             self.toast.mode = cfg.toast_display
             self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
+            if self.on_reload is not None:
+                self.on_reload()
 
 
 # ---------------------------------------------------------------- main
@@ -265,9 +320,10 @@ def main():
     toasts = ToastGroup(cfg.toast_display, duration, lambda d: Toast(root, d), get_screens, root.winfo_pointerxy)
     huds = HintGroup(cfg, lambda c, work: HintHUD(root, c, work), get_screens, root.winfo_pointerxy)
     ctl = Controller(cfg, watcher, toasts, huds, args.duration)
-    tray = setup_tray(root)
-
     q = queue.Queue()
+    tray = setup_tray(root, q, lambda: ctl.cfg)
+    if tray is not None:
+        ctl.on_reload = tray.update_menu
 
     # どちらも途中で例外が起きても止まらないよう、次回の予約を finally で行う
     # （例外そのものは Tk が標準エラーに出す）

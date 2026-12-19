@@ -4,6 +4,7 @@ Nape Pro Layer Toast (macOS)
 
 Nape Pro のレイヤー切替を Raw HID で受け取り、画面下中央にトースト表示する常駐ツール。
 layers.json に hints を書くと、今いるレイヤーのボタン割り当てを画面右端に表示し続ける。
+メニューバーの NP から、ヒントの表示・スタイル・表示位置・表示する画面などを切り替えられる（layers.json に保存する）。
 
 準備:
     brew install hidapi
@@ -48,9 +49,9 @@ from Foundation import NSMakeRect, NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
 from napepro_common import (
-    GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, HintGroup, ToastGroup, dpi_changed, dpi_text, duration_arg,
-    last_state, load_config, parse_config, pick_raw_device, toast_text,
+    GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, MENU_ITEMS, RAW_USAGE_PAGE, SCROLL_LAYER,
+    ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup, dpi_changed, dpi_text,
+    duration_arg, last_state, load_config, parse_config, pick_raw_device, save_config_value, toast_text,
 )
 from napepro_hud_mac import HintHUD, pointer_location, screen_infos
 
@@ -201,8 +202,54 @@ class Toast(NSObject):
         self.panel.orderOut_(None)
 
 
+MENU_ON, MENU_OFF = 1, 0    # NSControlStateValueOn / NSControlStateValueOff
+
+
+def build_menu(actions):
+    """MENU_ITEMS からメニューバーのメニューを作る
+
+    選べる項目は actions.menu_entries に [(項目, キー, 値, オン／オフか), ...] として覚え、tag をその添字にする。
+    オン／オフの項目の値は True（チェックの判定用）で、選ばれたら今の値を反転して保存する。
+    """
+    menu = NSMenu.alloc().init()
+    entries = []
+
+    def add_entry(parent, title, key, value, toggle):
+        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "menuSelect:", "")
+        item.setTarget_(actions)
+        item.setTag_(len(entries))
+        parent.addItem_(item)
+        entries.append((item, key, value, toggle))
+
+    for entry in MENU_ITEMS:
+        if entry is None:
+            menu.addItem_(NSMenuItem.separatorItem())
+        elif isinstance(entry, MenuToggle):
+            add_entry(menu, entry.label, entry.key, True, True)
+        else:
+            parent = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(entry.label, None, "")
+            submenu = NSMenu.alloc().initWithTitle_(entry.label)
+            for value, label in entry.options:
+                add_entry(submenu, label, entry.key, value, False)
+            parent.setSubmenu_(submenu)
+            menu.addItem_(parent)
+    menu.addItem_(NSMenuItem.separatorItem())
+    quit_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Quit Nape Pro Toast", "quit:", "q")
+    quit_item.setTarget_(actions)
+    menu.addItem_(quit_item)
+    menu.setDelegate_(actions)      # 開く直前に menuNeedsUpdate: でチェックを付け直す
+    actions.menu_entries = entries
+    return menu
+
+
+def update_menu_states(entries, cfg):
+    """いまの設定の値と同じ項目にチェックを付ける"""
+    for item, key, value, _toggle in entries:
+        item.setState_(MENU_ON if getattr(cfg, key) == value else MENU_OFF)
+
+
 class AppActions(NSObject):
-    """メニュー項目と、画面構成の変更通知の受け手"""
+    """メニュー項目と、画面構成の変更通知の受け手。ctl に Controller を持つ"""
 
     def quit_(self, _sender):
         NSApplication.sharedApplication().terminate_(None)
@@ -210,6 +257,23 @@ class AppActions(NSObject):
     def screensChanged_(self, _notification):
         try:
             self.on_screens_changed()
+        except Exception:
+            traceback.print_exc()
+
+    def menuSelect_(self, sender):
+        """メニューで選ばれた値を保存する（メインスレッドで呼ばれる）"""
+        try:
+            _item, key, value, toggle = self.menu_entries[sender.tag()]
+            if toggle:
+                value = not getattr(self.ctl.cfg, key)
+            self.ctl.set_value(key, value)
+        except Exception:
+            traceback.print_exc()
+
+    def menuNeedsUpdate_(self, _menu):
+        """メニューを開く直前に、チェックをいまの設定に合わせる"""
+        try:
+            update_menu_states(self.menu_entries, self.ctl.cfg)
         except Exception:
             traceback.print_exc()
 
@@ -246,6 +310,18 @@ class Controller:
     def on_dpi(self, dpi):
         if self.cfg.show_dpi:
             self.toast.show(dpi_text(dpi))
+
+    def set_value(self, key, value):
+        """メニューで選んだ値を layers.json に保存し、すぐに反映する
+
+        poll_config() は自分を1秒後に予約し直すので呼ばず、_reload_config() で読み直す。
+        """
+        try:
+            save_config_value(self.watcher.path, key, value)
+        except ConfigError as e:
+            print("! メニューの変更を保存できません:", e, flush=True)
+            return
+        self._reload_config()
 
     def poll_config(self):
         # 途中で例外が起きても、設定の読み直しを止めない
@@ -376,17 +452,15 @@ def main():
     ctl = Controller(cfg, watcher, toasts, huds, args.duration)
 
     actions = AppActions.alloc().init()
+    actions.ctl = ctl
     actions.on_screens_changed = huds.screens_changed
     NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
         actions, "screensChanged:", NSApplicationDidChangeScreenParametersNotification, None)
 
-    # メニューバーに小さな項目（終了用）
+    # メニューバーの「NP」。設定の切り替えと終了
     status = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
     status.button().setTitle_("NP")
-    menu = NSMenu.alloc().init()
-    menu.addItem_(NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Quit Nape Pro Toast", "quit:", "q"))
-    menu.itemAtIndex_(0).setTarget_(actions)
-    status.setMenu_(menu)
+    status.setMenu_(build_menu(actions))
     actions.status = status  # GC 防止
 
     if args.demo:

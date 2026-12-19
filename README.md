@@ -49,7 +49,7 @@ pip3 install pyobjc-framework-Cocoa      # Homebrew python は --break-system-pa
 python3 napepro_toast.py
 ```
 
-メニューバーに「NP」が出れば起動中。終了はそこから Quit。
+メニューバーに「NP」が出れば起動中。NP のメニューから設定を切り替えられ（下の「メニューからの切り替え」）、終了もそこから Quit。
 デバイスをつながずに見た目だけ確認したいときは `python3 napepro_toast.py --demo`（ヒントを書いたレイヤーを 2.5 秒ごとに順に切り替えます。hidapi も不要です）。
 デバイスが開けない場合は システム設定 > プライバシーとセキュリティ > 入力監視 でターミナルを許可してください。
 
@@ -87,7 +87,7 @@ launchctl kickstart -k gui/$(id -u)/napepro-toast
 
 ```powershell
 pip install hidapi                    # 必須（DLL 同梱）
-pip install pystray pillow            # 任意: タスクトレイに終了メニューを出す
+pip install pystray pillow            # 任意: タスクトレイに設定の切り替えと終了のメニューを出す
 python napepro_toast_win.py --debug   # 動作確認（受信レポートを表示）
 pythonw napepro_toast_win.py          # 常駐（コンソールなし）
 python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確認
@@ -108,6 +108,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
     "0": [["M1", "左クリック"], ["M2", "右クリック"]],
     "1": [["M1", "コピー"], ["M2", "ペースト"]]
   },
+  "show_hints": true,
   "hint_style": "tactical",
   "hint_opacity": 0.6,
   "hint_blur": true,
@@ -129,6 +130,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 操作ヒント:
 
 - `hints`: レイヤー番号 → `[ボタン表記, 機能]` の配列。書いた順に上から並びます。書いていないレイヤーでは何も表示しません
+- `show_hints`: ヒントを表示するか（既定 `true`）。`false` のあいだはヒントを隠し、トーストだけを出します
 - `hint_style`: 見た目。`tactical`（既定） / `sumi` / `cyber` / `plain`
 - `hint_opacity`: 背景の濃さ。`0.2`〜`1.0`（既定 `0.6`）
 - `hint_blur`: 背景をぼかすか（既定 `true`、macOS のみ有効）
@@ -140,6 +142,16 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 `layers.json` は起動中も1秒ごとに確認していて、保存すると再起動なしで反映されます。JSON が壊れているあいだは直前の設定のまま動き続けます。書き方の誤った値は既定値に置き換え（`hint_opacity`・`hint_hover_opacity`・`duration` は範囲内に丸め）、コンソールに警告を出します。
 
 Windows 版は高 DPI に対応していないため、`toast_display` / `hint_display` で複数のモニターを使うとき、拡大率がモニターごとに違う環境では位置がずれることがあります。
+
+### メニューからの切り替え
+
+メニューバー（macOS）／タスクトレイ（Windows）の NP から、次の設定を切り替えられます。
+
+- ヒントを表示（`show_hints`）
+- スタイル（`hint_style`）、表示位置（`hint_position`）、ヒントを出す画面（`hint_display`）
+- トーストを出す画面（`toast_display`）、DPI のトースト（`show_dpi`）、ジェスチャー・スクロールのトースト（`show_gesture_scroll`）
+
+選んだ値は `layers.json` に保存されます。書き換えるのはそのキーの値の部分だけで、ほかの行（`hints` の並びや空白）はそのまま残ります。キーが書かれていなければ末尾に足します。（そのとき直前の行の末尾にカンマが付きます）既に選ばれている値をもう一度選んだときは、ファイルを書き換えません。`layers.json` の JSON が壊れているあいだは保存せず、コンソールに警告を出します。
 
 ## 操作ヒント表示
 
