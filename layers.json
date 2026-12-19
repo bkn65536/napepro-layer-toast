@@ -13,6 +13,7 @@
   },
   "show_gesture_scroll": true,
   "duration": 1.0,
+  "show_dpi": true,
   "hints": {
     "0": [
       ["M1", "Ctrl"],
