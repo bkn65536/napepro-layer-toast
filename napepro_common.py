@@ -13,7 +13,7 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 KEYCHRON_VID = 0x3434
@@ -575,10 +575,13 @@ class HintGroup:
     窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
     cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
+    窓に渡す設定は、hints を前面のアプリ（app）に合わせたもの。cfg は読み込んだ設定そのものを持つ。
     """
 
     def __init__(self, cfg, make_hud, get_screens, get_pointer):
         self.cfg = cfg
+        self.app = None     # 前面のアプリ（FrontApp か None）
+        self._view = cfg    # 窓に渡している設定（hints を app に合わせたもの）
         self.layer = None
         self._make_hud = make_hud
         self._get_screens = get_screens
@@ -590,11 +593,27 @@ class HintGroup:
     def apply_config(self, cfg):
         was_shown = self.cfg.show_hints
         self.cfg = cfg
+        self._view = self._view_for(cfg)
         self._retarget()
         for hud, _ in self._huds:
-            hud.apply_config(cfg)
+            hud.apply_config(self._view)
             if cfg.show_hints != was_shown:
                 hud.set_layer(self._shown_layer())
+
+    def set_app(self, app):
+        """前面のアプリを覚える。合わせたヒントが今と違うときだけ、窓に新しい設定を渡す"""
+        self.app = app
+        view = self._view_for(self.cfg)
+        if view.hints == self._view.hints:
+            return
+        self._view = view
+        for hud, _ in self._huds:
+            hud.apply_config(view)
+
+    def _view_for(self, cfg):
+        """cfg の hints を前面のアプリに合わせた設定"""
+        hints = hints_for_app(cfg, self.app)
+        return cfg if hints == cfg.hints else replace(cfg, hints=hints)
 
     def set_layer(self, layer):
         self.layer = layer
@@ -636,7 +655,7 @@ class HintGroup:
                     hud.move_to(work)
                     self._huds[i] = (hud, work)
             else:
-                hud = self._make_hud(self.cfg, work)
+                hud = self._make_hud(self._view, work)
                 hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 

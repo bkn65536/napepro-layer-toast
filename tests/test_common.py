@@ -367,10 +367,12 @@ class FakeHud:
         self.work = work
         self.layer = None
         self.moves = []
+        self.applied = []
         self.closed = False
 
     def apply_config(self, cfg):
         self.cfg = cfg
+        self.applied.append(cfg)
 
     def set_layer(self, layer):
         self.layer = layer
@@ -495,6 +497,73 @@ class HintGroupTest(unittest.TestCase):
         huds = self.open_huds()
         self.assertEqual(len(huds), 2)
         self.assertTrue(all(hud.layer is None for hud in huds))
+
+
+class HintGroupAppTest(unittest.TestCase):
+    RAW = {
+        "hint_display": "main",
+        "hints": {"0": [["M1", "左"]], "1": [["M1", "コピー"]]},
+        "apps": {"com.adobe.Photoshop": {"hints": {"0": [["M1", "ブラシ"]]}}},
+    }
+    PHOTOSHOP = nc.FrontApp(ids=("com.adobe.Photoshop", "Adobe Photoshop 2026"),
+                            name="Adobe Photoshop 2026", ident="com.adobe.Photoshop")
+    FINDER = nc.FrontApp(ids=("com.apple.finder", "Finder"), name="Finder", ident="com.apple.finder")
+    SAFARI = nc.FrontApp(ids=("com.apple.Safari", "Safari"), name="Safari", ident="com.apple.Safari")
+    BRUSH = (("M1", "ブラシ"),)
+    LEFT = (("M1", "左"),)
+
+    def make(self, raw=None, screens=(SCREEN_A, SCREEN_B)):
+        self.screens = list(screens)
+        self.made = []
+
+        def make_hud(cfg, work):
+            hud = FakeHud(cfg, work)
+            self.made.append(hud)
+            return hud
+
+        return nc.HintGroup(nc.parse_config(raw or self.RAW), make_hud, lambda: self.screens, lambda: (50, 50))
+
+    def test_set_app_applies_merged_hints_only_on_change(self):
+        group = self.make()
+        hud = self.made[0]
+        group.set_layer(0)
+        group.set_app(self.PHOTOSHOP)
+        self.assertEqual(len(hud.applied), 1)
+        self.assertEqual(hud.cfg.hints[0], self.BRUSH)
+        self.assertEqual(hud.cfg.hints[1], (("M1", "コピー"),))
+        self.assertEqual(group.cfg.hints[0], self.LEFT)     # 読み込んだ設定は変えない
+        self.assertEqual(group.app, self.PHOTOSHOP)
+        group.set_app(self.PHOTOSHOP)
+        self.assertEqual(len(hud.applied), 1)               # 同じなら送らない
+        group.set_app(self.FINDER)
+        self.assertEqual(len(hud.applied), 2)
+        self.assertEqual(hud.cfg.hints[0], self.LEFT)
+
+    def test_switching_between_unlisted_apps_sends_nothing(self):
+        group = self.make()
+        hud = self.made[0]
+        group.set_app(self.FINDER)
+        group.set_app(self.SAFARI)
+        group.set_app(None)
+        self.assertEqual(hud.applied, [])
+        self.assertIsNone(group.app)
+
+    def test_reload_remerges_with_current_app(self):
+        group = self.make()
+        hud = self.made[0]
+        group.set_app(self.PHOTOSHOP)
+        group.apply_config(nc.parse_config({**self.RAW, "hint_style": "sumi"}))
+        self.assertEqual(hud.cfg.hint_style, "sumi")
+        self.assertEqual(hud.cfg.hints[0], self.BRUSH)
+
+    def test_new_window_gets_merged_config(self):
+        group = self.make(raw={**self.RAW, "hint_display": "all"}, screens=(SCREEN_A,))
+        group.set_app(self.PHOTOSHOP)
+        self.screens = [SCREEN_A, SCREEN_B]
+        group.screens_changed()
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(self.made[1].cfg.hints[0], self.BRUSH)     # 作ったときから合わせた設定
+        self.assertEqual(self.made[1].applied, [])
 
 
 class FakeToast:
