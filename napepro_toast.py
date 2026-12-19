@@ -33,6 +33,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 
 import objc
 from AppKit import (
@@ -47,7 +48,7 @@ from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, pick_raw_device, toast_text,
+    ConfigError, ConfigWatcher, duration_arg, last_layer, load_config, parse_config, pick_raw_device, toast_text,
 )
 from napepro_hud_mac import HintHUD
 
@@ -120,6 +121,7 @@ class Toast(NSObject):
             return None
         self.duration = duration
         self.timer = None
+        self.hide_timer = None
         self.height = 64
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, 200, self.height),
@@ -158,21 +160,29 @@ class Toast(NSObject):
         self.panel.setFrame_display_(NSMakeRect(x, y, w, h), True)
         if self.timer:
             self.timer.invalidate()
-        self.panel.setAlphaValue_(1.0)
+        if self.hide_timer:
+            self.hide_timer.invalidate()
+            self.hide_timer = None
+        # フェードアウトの途中でも確実に止まるよう、animator 経由で即座に不透明へ戻す
+        self._animate_alpha(1.0, 0.0)
         self.panel.orderFrontRegardless()
         self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             self.duration, self, "fadeOut:", None, False)
 
+    def _animate_alpha(self, alpha, seconds):
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(seconds)
+        self.panel.animator().setAlphaValue_(alpha)
+        NSAnimationContext.endGrouping()
+
     def fadeOut_(self, _timer):
         self.timer = None
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.35)
-        self.panel.animator().setAlphaValue_(0.0)
-        NSAnimationContext.endGrouping()
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+        self._animate_alpha(0.0, 0.35)
+        self.hide_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             0.4, self, "hide:", None, False)
 
     def hide_(self, _timer):
+        self.hide_timer = None
         if self.panel.alphaValue() == 0.0:
             self.panel.orderOut_(None)
 
@@ -210,6 +220,15 @@ class Controller:
         self.hud.set_layer(layer)
 
     def poll_config(self):
+        # 途中で例外が起きても、設定の読み直しを止めない
+        try:
+            self._reload_config()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            AppHelper.callLater(1.0, self.poll_config)
+
+    def _reload_config(self):
         cfg = self.watcher.poll()
         error = self.watcher.take_error()
         if error:
@@ -220,7 +239,6 @@ class Controller:
             self.cfg = cfg
             self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
-        AppHelper.callLater(1.0, self.poll_config)
 
 
 # ---------------------------------------------------------------- HID reader thread
@@ -253,14 +271,14 @@ def hid_loop(lib, ctl):
                 break
             if n == 0:
                 continue
-            report = buf.raw[:n]
+            reports = [buf.raw[:n]]
             # 直後に連続して来るレポートをまとめ、最後のレイヤー通知だけ使う
             while True:
                 m = lib.hid_read_timeout(dev, buf, len(buf), 25)
                 if m <= 0:
                     break
-                report = buf.raw[:m]
-            layer = parse_layer_report(report)
+                reports.append(buf.raw[:m])
+            layer = last_layer(reports)
             if layer is None or layer == last_layer:
                 continue
             last_layer = layer
@@ -293,7 +311,7 @@ def demo_step(ctl, i):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "layers.json"))
-    ap.add_argument("--duration", type=float, default=None, help="表示秒数（設定ファイルより優先）")
+    ap.add_argument("--duration", type=duration_arg, default=None, help="表示秒数（設定ファイルより優先）")
     ap.add_argument("--demo", action="store_true", help="デバイスなしでレイヤーを順に切り替え、見た目を確認する")
     args = ap.parse_args()
 

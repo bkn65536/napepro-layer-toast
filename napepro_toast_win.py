@@ -37,7 +37,7 @@ except ImportError:
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, load_config, parse_config, parse_layer_report, pick_raw_device, toast_text,
+    ConfigError, ConfigWatcher, duration_arg, last_layer, load_config, parse_config, pick_raw_device, toast_text,
 )
 from napepro_hud_win import HintHUD
 
@@ -88,14 +88,16 @@ def hid_loop(q):
                 report = dev.read(64, timeout_ms=500)
                 if not report:
                     continue
-                # 直後に連続して来るレポートをまとめ、最後だけ使う
+                # 直後に連続して来るレポートをまとめ、最後のレイヤー通知だけ使う
+                reports = [report]
                 while True:
                     more = dev.read(64, timeout_ms=25)
                     if not more:
                         break
-                    report = more
-                log("report:", " ".join(f"{b:02x}" for b in report[:8]))
-                layer = parse_layer_report(report)
+                    reports.append(more)
+                for r in reports:
+                    log("report:", " ".join(f"{b:02x}" for b in r[:8]))
+                layer = last_layer(reports)
                 if layer is None or layer == last_layer:
                     continue
                 last_layer = layer
@@ -217,7 +219,7 @@ def main():
     global DEBUG
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "layers.json"))
-    ap.add_argument("--duration", type=float, default=None)
+    ap.add_argument("--duration", type=duration_arg, default=None)
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--demo", action="store_true", help="デバイスなしでレイヤーを順に切り替え、見た目を確認する")
     args = ap.parse_args()
@@ -244,17 +246,22 @@ def main():
 
     q = queue.Queue()
 
+    # どちらも途中で例外が起きても止まらないよう、次回の予約を finally で行う
+    # （例外そのものは Tk が標準エラーに出す）
     def poll():
         try:
             while True:
                 ctl.handle(*q.get_nowait())
         except queue.Empty:
             pass
-        root.after(30, poll)
+        finally:
+            root.after(30, poll)
 
     def poll_config():
-        ctl.poll_config()
-        root.after(1000, poll_config)
+        try:
+            ctl.poll_config()
+        finally:
+            root.after(1000, poll_config)
 
     def demo_step(i):
         """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""

@@ -117,7 +117,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 
 - `names`: レイヤー番号 → 表示名。空なら番号のみ表示
 - `show_gesture_scroll`: ボールスクロール / ジェスチャーの長押し時にもトーストを表示するか
-- `duration`: 表示秒数（`--duration` で上書き可）
+- `duration`: 表示秒数（`--duration` で上書き可）。上限は 60 秒で、それより大きい値は 60 秒に丸めます
 
 操作ヒント:
 
@@ -129,7 +129,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 - `hint_position`: 表示位置。`bottom-right`（既定） / `top-right`
 - `colors`: レイヤー番号 → `#RRGGBB`。レイヤーごとの色。省略すると番号ごとに決まった色が付きます
 
-`layers.json` は起動中も1秒ごとに確認していて、保存すると再起動なしで反映されます。JSON が壊れているあいだは直前の設定のまま動き続けます。書き方の誤った値は既定値に置き換え（`hint_opacity` と `hint_hover_opacity` は範囲内に丸め）、コンソールに警告を出します。
+`layers.json` は起動中も1秒ごとに確認していて、保存すると再起動なしで反映されます。JSON が壊れているあいだは直前の設定のまま動き続けます。書き方の誤った値は既定値に置き換え（`hint_opacity`・`hint_hover_opacity`・`duration` は範囲内に丸め）、コンソールに警告を出します。
 
 ## 操作ヒント表示
 
