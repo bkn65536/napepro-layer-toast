@@ -71,6 +71,7 @@ class Config:
     hint_display: str = DEFAULT_DISPLAY
     toast_display: str = DEFAULT_DISPLAY
     colors: dict = field(default_factory=dict)      # 1 -> "#F2B13E"
+    apps: dict = field(default_factory=dict)        # "photoshop" -> {0: (("M1", "ブラシ"),), 2: ()}
     warnings: tuple = ()
 
 
@@ -83,6 +84,18 @@ class HintView:
     name: str       # "Nav"（名前がなければ "Layer 1"）
     color: str      # "#F2B13E"
     rows: tuple     # (("M1", "コピー"), ...)
+
+
+@dataclass(frozen=True)
+class FrontApp:
+    """前面のアプリ
+
+    ids: 照合に使う識別子の並び（macOS は (bundle id, 表示名)、Windows は (実行ファイル名,)）。取れなかったものは入れない。
+    name: メニューに出す表示名。ident: メニューから写す識別子。
+    """
+    ids: tuple
+    name: str
+    ident: str
 
 
 @dataclass(frozen=True)
@@ -128,18 +141,19 @@ def _layer_key(key):
     return layer if layer >= 0 else None
 
 
-def _parse_hints(raw, warn):
+def _parse_hints(raw, warn, label="hints", allow_empty=False):
+    """hints を検証する。allow_empty なら空の配列を空のタプルとして残す（アプリ用のヒントでレイヤーを消すため）"""
     if not isinstance(raw, dict):
-        warn("hints はレイヤー番号をキーにしたオブジェクトで書いてください")
+        warn(f"{label} はレイヤー番号をキーにしたオブジェクトで書いてください")
         return {}
     hints = {}
     for key, rows in raw.items():
         layer = _layer_key(key)
         if layer is None:
-            warn(f"hints のキー {key!r} はレイヤー番号ではありません")
+            warn(f"{label} のキー {key!r} はレイヤー番号ではありません")
             continue
         if not isinstance(rows, list):
-            warn(f"hints[{key}] は配列で書いてください")
+            warn(f"{label}[{key}] は配列で書いてください")
             continue
         valid = []
         for i, row in enumerate(rows):
@@ -147,10 +161,35 @@ def _parse_hints(raw, warn):
                     and isinstance(row[0], str) and isinstance(row[1], str)):
                 valid.append((row[0], row[1]))
             else:
-                warn(f'hints[{key}] の {i + 1} 行目は ["ボタン", "機能"] の形で書いてください')
+                warn(f'{label}[{key}] の {i + 1} 行目は ["ボタン", "機能"] の形で書いてください')
         if valid:
             hints[layer] = tuple(valid)
+        elif allow_empty and not rows:
+            hints[layer] = ()
     return hints
+
+
+def _app_key(name):
+    """アプリのキーを照合用の形にする（小文字にし、末尾の .exe を除く）"""
+    key = str(name).lower()
+    return key[:-4] if key.endswith(".exe") else key
+
+
+def _parse_apps(raw, warn):
+    if not isinstance(raw, dict):
+        warn("apps はアプリの識別子をキーにしたオブジェクトで書いてください")
+        return {}
+    apps = {}
+    for name, value in raw.items():
+        if not isinstance(value, dict):
+            warn(f'apps[{name}] は {{"hints": {{...}}}} の形で書いてください')
+            continue
+        for key in value:
+            if key != "hints":
+                warn(f"apps[{name}] のキー {key!r} は使えません（hints だけ書けます）")
+        apps[_app_key(name)] = _parse_hints(value.get("hints", {}), warn,
+                                            label=f"apps[{name}].hints", allow_empty=True)
+    return apps
 
 
 def _parse_colors(raw, warn):
@@ -264,6 +303,7 @@ def parse_config(raw) -> Config:
         hint_display=hint_display,
         toast_display=toast_display,
         colors=_parse_colors(raw["colors"], warn) if "colors" in raw else {},
+        apps=_parse_apps(raw["apps"], warn) if "apps" in raw else {},
         warnings=tuple(warnings),
     )
 
@@ -426,6 +466,36 @@ class ConfigWatcher:
 def layer_color(cfg: Config, layer: int) -> str:
     """レイヤーの色 (#RRGGBB)。colors の指定を優先し、なければ既定パレット"""
     return cfg.colors.get(layer) or PALETTE[layer % len(PALETTE)]
+
+
+def hints_for_app(cfg: Config, app: Optional[FrontApp]) -> dict:
+    """前面のアプリに合わせた hints を返す
+
+    app.ids を前から順に照合し、最初に一致したアプリの hints に書いたレイヤーだけ差し替える。
+    空のタプルのレイヤーは取り除く。一致しない、または app が None なら cfg.hints をそのまま返す。
+    """
+    if app is None:
+        return cfg.hints
+    for ident in app.ids:
+        layers = cfg.apps.get(_app_key(ident))
+        if layers is not None:
+            merged = dict(cfg.hints)
+            for layer, rows in layers.items():
+                if rows:
+                    merged[layer] = rows
+                else:
+                    merged.pop(layer, None)
+            return merged
+    return cfg.hints
+
+
+def front_app_label(app: Optional[FrontApp]) -> str:
+    """メニューの先頭に出す前面のアプリの表示"""
+    if app is None:
+        return "前面のアプリ: 不明"
+    if app.name != app.ident:
+        return f"前面のアプリ: {app.name}（{app.ident}）"
+    return f"前面のアプリ: {app.ident}"
 
 
 def hint_view(cfg: Config, layer) -> Optional[HintView]:

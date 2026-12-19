@@ -124,6 +124,105 @@ class ParseHints(unittest.TestCase):
         self.assertEqual(len(cfg.warnings), 1)
 
 
+class ParseApps(unittest.TestCase):
+    def test_default_is_empty(self):
+        self.assertEqual(nc.parse_config({}).apps, {})
+
+    def test_valid_apps_with_normalized_keys(self):
+        cfg = nc.parse_config({"apps": {
+            "com.adobe.Photoshop": {"hints": {"0": [["M1", "ブラシ"]]}},
+            "Photoshop.EXE": {"hints": {"2": [["M2", "消しゴム"]]}},
+        }})
+        self.assertEqual(cfg.apps, {
+            "com.adobe.photoshop": {0: (("M1", "ブラシ"),)},
+            "photoshop": {2: (("M2", "消しゴム"),)},
+        })
+        self.assertEqual(cfg.warnings, ())
+
+    def test_empty_array_is_kept(self):
+        cfg = nc.parse_config({"apps": {"Finder": {"hints": {"1": []}}}})
+        self.assertEqual(cfg.apps, {"finder": {1: ()}})
+        self.assertEqual(cfg.warnings, ())
+
+    def test_apps_must_be_object(self):
+        cfg = nc.parse_config({"apps": []})
+        self.assertEqual(cfg.apps, {})
+        self.assertEqual(cfg.warnings, ("apps はアプリの識別子をキーにしたオブジェクトで書いてください",))
+
+    def test_app_value_must_be_object(self):
+        cfg = nc.parse_config({"apps": {"Finder": "hints"}})
+        self.assertEqual(cfg.apps, {})
+        self.assertEqual(cfg.warnings, ('apps[Finder] は {"hints": {...}} の形で書いてください',))
+
+    def test_unknown_key_warns_and_hints_still_read(self):
+        cfg = nc.parse_config({"apps": {"Finder": {"hints": {"1": [["M1", "a"]]}, "colors": {}}}})
+        self.assertEqual(cfg.apps, {"finder": {1: (("M1", "a"),)}})
+        self.assertEqual(cfg.warnings, ("apps[Finder] のキー 'colors' は使えません（hints だけ書けます）",))
+
+    def test_bad_rows_warn(self):
+        cfg = nc.parse_config({"apps": {"Finder": {"hints": {"1": [["M1"], ["M2", "b"]], "x": []}}}})
+        self.assertEqual(cfg.apps, {"finder": {1: (("M2", "b"),)}})
+        self.assertEqual(cfg.warnings, (
+            'apps[Finder].hints[1] の 1 行目は ["ボタン", "機能"] の形で書いてください',
+            "apps[Finder].hints のキー 'x' はレイヤー番号ではありません",
+        ))
+
+
+class HintsForApp(unittest.TestCase):
+    def setUp(self):
+        self.cfg = nc.parse_config({
+            "hints": {"0": [["M1", "左"]], "1": [["M1", "コピー"]], "2": [["M1", "戻る"]]},
+            "apps": {
+                "com.adobe.Photoshop": {"hints": {"0": [["M1", "ブラシ"]], "2": []}},
+                "Photoshop": {"hints": {"1": [["M1", "表示名"]]}},
+                "Code.exe": {"hints": {"1": [["M1", "補完"]]}},
+            },
+        })
+
+    def app(self, *ids):
+        return nc.FrontApp(ids=ids, name=ids[-1], ident=ids[0])
+
+    def test_replaces_only_listed_layers(self):
+        hints = nc.hints_for_app(self.cfg, self.app("com.adobe.Photoshop", "Adobe Photoshop 2026"))
+        self.assertEqual(hints[0], (("M1", "ブラシ"),))
+        self.assertEqual(hints[1], (("M1", "コピー"),))
+
+    def test_empty_layer_is_removed(self):
+        hints = nc.hints_for_app(self.cfg, self.app("com.adobe.Photoshop", "Adobe Photoshop 2026"))
+        self.assertNotIn(2, hints)
+        self.assertEqual(self.cfg.hints[2], (("M1", "戻る"),))     # 元の設定は変えない
+
+    def test_no_match_uses_default(self):
+        self.assertEqual(nc.hints_for_app(self.cfg, self.app("com.apple.finder", "Finder")), self.cfg.hints)
+
+    def test_none_uses_default(self):
+        self.assertEqual(nc.hints_for_app(self.cfg, None), self.cfg.hints)
+
+    def test_case_and_exe_are_ignored(self):
+        for ident in ("code.exe", "CODE.EXE", "Code"):
+            with self.subTest(ident=ident):
+                self.assertEqual(nc.hints_for_app(self.cfg, self.app(ident))[1], (("M1", "補完"),))
+        self.assertEqual(nc.hints_for_app(self.cfg, self.app("PHOTOSHOP.exe"))[1], (("M1", "表示名"),))
+
+    def test_bundle_id_wins_over_name(self):
+        hints = nc.hints_for_app(self.cfg, self.app("com.adobe.Photoshop", "Photoshop"))
+        self.assertEqual(hints[0], (("M1", "ブラシ"),))
+        self.assertEqual(hints[1], (("M1", "コピー"),))    # 表示名のキー（Photoshop）は使わない
+
+
+class FrontAppLabel(unittest.TestCase):
+    def test_unknown(self):
+        self.assertEqual(nc.front_app_label(None), "前面のアプリ: 不明")
+
+    def test_name_and_ident_differ(self):
+        app = nc.FrontApp(ids=("com.apple.finder", "Finder"), name="Finder", ident="com.apple.finder")
+        self.assertEqual(nc.front_app_label(app), "前面のアプリ: Finder（com.apple.finder）")
+
+    def test_name_and_ident_same(self):
+        app = nc.FrontApp(ids=("Code.exe",), name="Code.exe", ident="Code.exe")
+        self.assertEqual(nc.front_app_label(app), "前面のアプリ: Code.exe")
+
+
 class ParseStyleOptions(unittest.TestCase):
     def test_all_styles_accepted(self):
         for style in ("tactical", "sumi", "cyber", "plain"):
