@@ -59,7 +59,7 @@ def work_area(root):
         import ctypes
         from ctypes import wintypes
         rect = wintypes.RECT()
-        if ctypes.WinDLL("user32").SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+        if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
             return rect.left, rect.top, rect.right, rect.bottom
     except Exception:
         pass
@@ -158,7 +158,7 @@ def _foreground_api():
     if _FOREGROUND_API is None:
         import ctypes
         from ctypes import wintypes
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32")
         kernel32 = ctypes.WinDLL("kernel32")
         user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = wintypes.HWND
