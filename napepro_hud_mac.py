@@ -55,9 +55,13 @@ MINCHO = ("HiraMinProN-W6", "HiraMinPro-W6")
 
 
 def pointer_location():
-    """ポインタの位置 (x, y)。窓の frame と同じ、左下原点の画面座標"""
+    """ポインタの位置 (x, y)。窓の frame と同じ、左下原点の画面座標
+
+    mouseLocation の y は画面ごとに (下端, 上端] の範囲で返る（最上段の画素が上端ちょうど）。
+    画面の判定は [下端, 上端) で行うため、y を半画素下げて画素の中心にそろえる。
+    """
     point = NSEvent.mouseLocation()
-    return point.x, point.y
+    return point.x, point.y - 0.5
 
 
 def screen_infos():
