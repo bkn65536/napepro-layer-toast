@@ -237,32 +237,6 @@ class Views(unittest.TestCase):
         self.assertEqual(nc.hex_to_rgb("#FF8000"), (1.0, 128 / 255, 0.0))
 
 
-class LayerReport(unittest.TestCase):
-    def test_layer_report(self):
-        self.assertEqual(nc.parse_layer_report(bytes([0xA3, 0x03, 0x02, 0x02])), 2)
-        self.assertEqual(nc.parse_layer_report([0xA3, 0x01]), 0)
-
-    def test_not_a_layer_report(self):
-        self.assertIsNone(nc.parse_layer_report(bytes([0xA4, 0x03])))
-        self.assertIsNone(nc.parse_layer_report(bytes([0xA3, 0x00])))
-        self.assertIsNone(nc.parse_layer_report(bytes([0xA3])))
-        self.assertIsNone(nc.parse_layer_report(b""))
-
-
-class LastLayer(unittest.TestCase):
-    def test_other_reports_after_layer_report_are_ignored(self):
-        reports = [bytes([0xA3, 0x03]), bytes([0xB1, 0x05])]
-        self.assertEqual(nc.last_layer(reports), 2)
-
-    def test_latest_layer_report_wins(self):
-        reports = [bytes([0xA3, 0x03]), bytes([0xA3, 0x05]), bytes([0xB1, 0x01])]
-        self.assertEqual(nc.last_layer(reports), 4)
-
-    def test_no_layer_report(self):
-        self.assertIsNone(nc.last_layer([bytes([0xB1, 0x05])]))
-        self.assertIsNone(nc.last_layer([]))
-
-
 class StateReport(unittest.TestCase):
     def test_layer_and_dpi(self):
         self.assertEqual(nc.parse_state_report(bytes([0xA3, 0x03, 0x02, 0x04, 0x5A])),

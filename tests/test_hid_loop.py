@@ -17,11 +17,13 @@ except ImportError:
     toast_mac = None
 import napepro_toast_win as toast_win  # noqa: E402
 
-# レイヤー 2 の直後に a7（レイヤー以外の通知）、続いて同じレイヤー 2、最後にレイヤー 0。
+# 接続直後にレイヤー 2（DPI 02）、直後に a7（レイヤー以外の通知）、続いて同じ状態のレイヤー 2、
+# レイヤー 2 のまま DPI だけ 03 へ、最後にレイヤー 0（DPI 02）。
 # 空のレポートは「続けて届いたレポートの区切り」を表す
 READS = [
     [0xA3, 0x03, 0x02, 0x02, 0x5A], [0xA7, 0x30, 0x5C], [],
     [0xA3, 0x03, 0x02, 0x02, 0x5A], [],
+    [0xA3, 0x03, 0x02, 0x03, 0x5A], [],
     [0xA3, 0x01, 0x02, 0x02, 0x5A], [],
 ]
 
@@ -68,7 +70,7 @@ class WinHidLoop(unittest.TestCase):
         items = []
         while not q.empty():
             items.append(q.get())
-        self.assertEqual(items, [("connect", None), ("layer", 2), ("layer", 0)])
+        self.assertEqual(items, [("connect", None), ("layer", 2), ("dpi", 3), ("layer", 0)])
 
 
 class FakeMacLib:
@@ -101,10 +103,11 @@ class MacHidLoop(unittest.TestCase):
         class Ctl:
             def on_connect(self): pass
             def on_layer(self, layer): pass
+            def on_dpi(self, dpi): pass
 
         with self.assertRaises(StopLoop):
             toast_mac.hid_loop(FakeMacLib(), Ctl())
-        self.assertEqual(self.calls, [("on_connect", ()), ("on_layer", (2,)), ("on_layer", (0,))])
+        self.assertEqual(self.calls, [("on_connect", ()), ("on_layer", (2,)), ("on_dpi", (3,)), ("on_layer", (0,))])
 
 
 if __name__ == "__main__":

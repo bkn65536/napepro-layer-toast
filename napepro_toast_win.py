@@ -37,7 +37,8 @@ except ImportError:
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, duration_arg, last_layer, load_config, parse_config, pick_raw_device, toast_text,
+    ConfigError, ConfigWatcher, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
+    pick_raw_device, toast_text,
 )
 from napepro_hud_win import HintHUD
 
@@ -61,7 +62,10 @@ def find_raw_device():
 
 
 def hid_loop(q):
-    """デバイスからの通知を ("connect" | "layer" | "disconnect", レイヤー番号) として q に積む"""
+    """デバイスからの通知を ("connect" | "layer" | "dpi" | "disconnect", 値) として q に積む
+
+    値は "layer" ならレイヤー番号、"dpi" なら 0 始まりの DPI の段階、それ以外は None。
+    """
     waiting = False
     while True:
         device = find_raw_device()
@@ -82,7 +86,7 @@ def hid_loop(q):
             continue
         log("connected:", product)
         q.put(("connect", None))
-        prev_layer = None
+        prev = None
         try:
             while True:
                 report = dev.read(64, timeout_ms=500)
@@ -97,11 +101,14 @@ def hid_loop(q):
                     reports.append(more)
                 for r in reports:
                     log("report:", " ".join(f"{b:02x}" for b in r[:8]))
-                layer = last_layer(reports)
-                if layer is None or layer == prev_layer:
+                state = last_state(reports)
+                if state is None:
                     continue
-                prev_layer = layer
-                q.put(("layer", layer))
+                if prev is None or state.layer != prev.layer:
+                    q.put(("layer", state.layer))
+                elif dpi_changed(prev, state):
+                    q.put(("dpi", state.dpi))
+                prev = state
         except OSError as e:
             log("disconnected:", e)
         finally:
@@ -189,16 +196,19 @@ class Controller:
         self.hud = hud
         self.duration_override = duration_override
 
-    def handle(self, kind, layer):
+    def handle(self, kind, value):
         if kind == "connect":
             # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
             self.hud.set_layer(0)
         elif kind == "disconnect":
             self.hud.set_layer(None)
         elif kind == "layer":
-            if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
-                self.toast.show(toast_text(self.cfg, layer))
-            self.hud.set_layer(layer)
+            if self.cfg.show_gesture_scroll or value not in (GESTURE_LAYER, SCROLL_LAYER):
+                self.toast.show(toast_text(self.cfg, value))
+            self.hud.set_layer(value)
+        elif kind == "dpi":
+            if self.cfg.show_dpi:
+                self.toast.show(dpi_text(value))
 
     def poll_config(self):
         cfg = self.watcher.poll()

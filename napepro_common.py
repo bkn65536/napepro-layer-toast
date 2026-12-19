@@ -320,26 +320,6 @@ def pick_raw_device(found):
     return None if best is None else (best[1], best[2])
 
 
-def parse_layer_report(report) -> Optional[int]:
-    """Raw HID レポートからレイヤー番号を取り出す。レイヤー通知でなければ None
-
-    a3 <layer+1> ...  の形で、2バイト目が 1 始まりのレイヤー番号。
-    """
-    if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
-        return None
-    return report[1] - 1
-
-
-def last_layer(reports) -> Optional[int]:
-    """続けて届いたレポートの中で、最後のレイヤー通知のレイヤー番号。レイヤー通知がなければ None"""
-    layer = None
-    for report in reports:
-        parsed = parse_layer_report(report)
-        if parsed is not None:
-            layer = parsed
-    return layer
-
-
 @dataclass(frozen=True)
 class DeviceState:
     """a3 レポートから読み取れるデバイスの状態"""

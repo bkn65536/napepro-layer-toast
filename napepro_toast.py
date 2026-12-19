@@ -48,7 +48,8 @@ from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, duration_arg, last_layer, load_config, parse_config, pick_raw_device, toast_text,
+    ConfigError, ConfigWatcher, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
+    pick_raw_device, toast_text,
 )
 from napepro_hud_mac import HintHUD
 
@@ -219,6 +220,10 @@ class Controller:
             self.toast.showText_(toast_text(self.cfg, layer))
         self.hud.set_layer(layer)
 
+    def on_dpi(self, dpi):
+        if self.cfg.show_dpi:
+            self.toast.showText_(dpi_text(dpi))
+
     def poll_config(self):
         # 途中で例外が起きても、設定の読み直しを止めない
         try:
@@ -263,7 +268,7 @@ def hid_loop(lib, ctl):
             continue
         print(f"+ 接続しました: {product}", flush=True)
         AppHelper.callAfter(ctl.on_connect)
-        prev_layer = None
+        prev = None
         while True:
             n = lib.hid_read_timeout(dev, buf, len(buf), 500)
             if n < 0:
@@ -278,11 +283,14 @@ def hid_loop(lib, ctl):
                 if m <= 0:
                     break
                 reports.append(buf.raw[:m])
-            layer = last_layer(reports)
-            if layer is None or layer == prev_layer:
+            state = last_state(reports)
+            if state is None:
                 continue
-            prev_layer = layer
-            AppHelper.callAfter(ctl.on_layer, layer)
+            if prev is None or state.layer != prev.layer:
+                AppHelper.callAfter(ctl.on_layer, state.layer)
+            elif dpi_changed(prev, state):
+                AppHelper.callAfter(ctl.on_dpi, state.dpi)
+            prev = state
         lib.hid_close(dev)
         AppHelper.callAfter(ctl.on_disconnect)
         time.sleep(1)
