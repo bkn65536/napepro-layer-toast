@@ -22,6 +22,30 @@ try:
 except ImportError:
     toast_mac = None
 
+import queue  # noqa: E402
+
+import napepro_toast_win as toast_win  # noqa: E402
+
+
+class FakeTrayItem:
+    """pystray.MenuItem の代わり。受け取った引数を覚える"""
+
+    def __init__(self, text, action, checked=None, radio=False):
+        self.text = text
+        self.action = action
+        self.checked = checked
+        self.radio = radio
+
+
+class FakeTrayMenu:
+    SEPARATOR = object()
+
+    def __init__(self, *items):
+        self.items = items
+
+
+FAKE_PYSTRAY = types.SimpleNamespace(MenuItem=FakeTrayItem, Menu=FakeTrayMenu)
+
 START_TEXT = '{\n  "hint_style": "tactical",\n  "show_dpi": false\n}\n'
 
 
@@ -131,6 +155,67 @@ class MacSetValue(ConfigFileCase):
         self.assertIn("! メニューの変更を保存できません:", out.getvalue())
         self.assertEqual(ctl.cfg.hint_style, "tactical")
         self.assertEqual(self.huds.applied, [])
+        self.assertEqual(self.read(), "{ broken")
+
+
+class WinTray(unittest.TestCase):
+    def setUp(self):
+        self.q = queue.Queue()
+        self.cfg = nc.parse_config({"hint_display": "all", "show_hints": False})
+        self.items = toast_win.tray_items(FAKE_PYSTRAY, self.q, lambda: self.cfg)
+
+    def top(self, label):
+        return next(item for item in self.items if item is not FakeTrayMenu.SEPARATOR and item.text == label)
+
+    def test_top_level_follows_menu_items(self):
+        expected = [FakeTrayMenu.SEPARATOR if item is None else item.label for item in nc.MENU_ITEMS]
+        actual = [item if item is FakeTrayMenu.SEPARATOR else item.text for item in self.items]
+        self.assertEqual(actual, expected)
+
+    def test_choice_is_radio_submenu(self):
+        submenu = self.top("ヒントを出す画面").action
+        self.assertIsInstance(submenu, FakeTrayMenu)
+        labels = [item.text for item in submenu.items]
+        self.assertEqual(labels, ["メイン", "ポインタのある画面", "ポインタに追従", "全部の画面"])
+        everything = submenu.items[3]
+        self.assertTrue(everything.radio)
+        self.assertTrue(everything.checked(everything))
+        self.assertFalse(submenu.items[0].checked(submenu.items[0]))
+        everything.action()
+        self.assertEqual(self.q.get_nowait(), ("set", ("hint_display", "all")))
+
+    def test_toggle_puts_inverse(self):
+        item = self.top("ヒントを表示")
+        self.assertFalse(item.checked(item))
+        item.action()
+        self.assertEqual(self.q.get_nowait(), ("set", ("show_hints", True)))
+
+    def test_checked_reads_current_config(self):
+        item = self.top("ヒントを表示")
+        self.cfg = nc.parse_config({})      # 設定を読み直した後の状態
+        self.assertTrue(item.checked(item))
+
+
+class WinSetValue(ConfigFileCase):
+    def make(self):
+        return toast_win.Controller(nc.load_config(self.path), nc.ConfigWatcher(self.path),
+                                    self.toast, self.huds, None)
+
+    def test_set_message_saves_and_applies(self):
+        ctl = self.make()
+        ctl.handle("set", ("hint_style", "cyber"))
+        self.assertEqual(ctl.cfg.hint_style, "cyber")
+        self.assertEqual(self.huds.applied[-1].hint_style, "cyber")
+        self.assertEqual(self.read(), START_TEXT.replace('"tactical"', '"cyber"'))
+
+    def test_broken_file_keeps_config(self):
+        ctl = self.make()
+        self.write("{ broken")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ctl.handle("set", ("hint_style", "cyber"))
+        self.assertIn("! メニューの変更を保存できません:", out.getvalue())
+        self.assertEqual(ctl.cfg.hint_style, "tactical")
         self.assertEqual(self.read(), "{ broken")
 
 
