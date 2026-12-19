@@ -177,6 +177,59 @@ class ParseStyleOptions(unittest.TestCase):
         self.assertEqual(len(cfg.warnings), 3)
 
 
+SCREEN_A = nc.ScreenInfo(frame=(0, 0, 100, 100), work=(0, 0, 100, 90))
+SCREEN_B = nc.ScreenInfo(frame=(100, 0, 100, 100), work=(100, 0, 100, 90))
+
+
+class DisplayConfig(unittest.TestCase):
+    def test_defaults(self):
+        cfg = nc.parse_config({})
+        self.assertEqual(cfg.toast_display, "main")
+        self.assertEqual(cfg.hint_display, "main")
+
+    def test_valid_values(self):
+        for mode in ("main", "pointer", "all"):
+            with self.subTest(toast_display=mode):
+                cfg = nc.parse_config({"toast_display": mode})
+                self.assertEqual(cfg.toast_display, mode)
+                self.assertEqual(cfg.warnings, ())
+        for mode in ("main", "pointer", "follow", "all"):
+            with self.subTest(hint_display=mode):
+                cfg = nc.parse_config({"hint_display": mode})
+                self.assertEqual(cfg.hint_display, mode)
+                self.assertEqual(cfg.warnings, ())
+
+    def test_invalid_values_fall_back(self):
+        # follow はヒント窓だけの値
+        cfg = nc.parse_config({"toast_display": "follow", "hint_display": "left"})
+        self.assertEqual(cfg.toast_display, "main")
+        self.assertEqual(cfg.hint_display, "main")
+        self.assertEqual(len(cfg.warnings), 2)
+
+
+class TargetScreens(unittest.TestCase):
+    def test_main_is_first_screen(self):
+        self.assertEqual(nc.target_screens("main", [SCREEN_A, SCREEN_B], (150, 50)), [SCREEN_A])
+
+    def test_pointer_and_follow_pick_screen_under_pointer(self):
+        for mode in ("pointer", "follow"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (150, 50)), [SCREEN_B])
+                self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (0, 0)), [SCREEN_A])
+
+    def test_pointer_outside_every_screen_gives_main(self):
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (500, 500)), [SCREEN_A])
+        self.assertEqual(nc.target_screens("follow", [SCREEN_A, SCREEN_B], None), [SCREEN_A])
+
+    def test_all(self):
+        self.assertEqual(nc.target_screens("all", [SCREEN_A, SCREEN_B], None), [SCREEN_A, SCREEN_B])
+
+    def test_no_screens(self):
+        for mode in ("main", "pointer", "follow", "all"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [], (0, 0)), [])
+
+
 class HoverFactor(unittest.TestCase):
     FRAME = (100, 200, 300, 150)    # x, y, 幅, 高さ
 

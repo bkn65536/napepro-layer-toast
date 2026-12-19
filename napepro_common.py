@@ -28,6 +28,9 @@ RAW_PRODUCT_HINTS = ("nape", "link")
 
 STYLES = ("tactical", "sumi", "cyber", "plain")
 POSITIONS = ("bottom-right", "top-right")
+TOAST_DISPLAYS = ("main", "pointer", "all")             # トーストを出す画面
+HINT_DISPLAYS = ("main", "pointer", "follow", "all")    # ヒント窓を出す画面
+DEFAULT_DISPLAY = "main"
 DEFAULT_STYLE = "tactical"
 DEFAULT_POSITION = "bottom-right"
 DEFAULT_OPACITY = 0.6
@@ -63,6 +66,8 @@ class Config:
     hint_blur: bool = True
     hint_hover_opacity: float = DEFAULT_HOVER_OPACITY
     hint_position: str = DEFAULT_POSITION
+    hint_display: str = DEFAULT_DISPLAY
+    toast_display: str = DEFAULT_DISPLAY
     colors: dict = field(default_factory=dict)      # 1 -> "#F2B13E"
     warnings: tuple = ()
 
@@ -176,6 +181,16 @@ def parse_config(raw) -> Config:
         warn(f"hint_position {position!r} は使えません（{' / '.join(POSITIONS)}）")
         position = DEFAULT_POSITION
 
+    toast_display = raw.get("toast_display", DEFAULT_DISPLAY)
+    if toast_display not in TOAST_DISPLAYS:
+        warn(f"toast_display {toast_display!r} は使えません（{' / '.join(TOAST_DISPLAYS)}）")
+        toast_display = DEFAULT_DISPLAY
+
+    hint_display = raw.get("hint_display", DEFAULT_DISPLAY)
+    if hint_display not in HINT_DISPLAYS:
+        warn(f"hint_display {hint_display!r} は使えません（{' / '.join(HINT_DISPLAYS)}）")
+        hint_display = DEFAULT_DISPLAY
+
     opacity = raw.get("hint_opacity", DEFAULT_OPACITY)
     if not _is_number(opacity):
         warn("hint_opacity は数値で書いてください")
@@ -208,6 +223,8 @@ def parse_config(raw) -> Config:
         hint_blur=blur,
         hint_hover_opacity=float(hover),
         hint_position=position,
+        hint_display=hint_display,
+        toast_display=toast_display,
         colors=_parse_colors(raw["colors"], warn) if "colors" in raw else {},
         warnings=tuple(warnings),
     )
@@ -282,6 +299,13 @@ def hint_view(cfg: Config, layer) -> Optional[HintView]:
     )
 
 
+def _contains(rect, point) -> bool:
+    """点 (x, y) が矩形 (x, y, 幅, 高さ) に入っているか"""
+    x, y, w, h = rect
+    px, py = point
+    return x <= px < x + w and y <= py < y + h
+
+
 def hover_factor(cfg: Config, frame, pointer) -> float:
     """ヒント窓の濃さに掛ける倍率。ポインタが窓に重なっていれば hint_hover_opacity、それ以外は 1.0
 
@@ -289,10 +313,33 @@ def hover_factor(cfg: Config, frame, pointer) -> float:
     """
     if frame is None or pointer is None:
         return 1.0
-    x, y, w, h = frame
-    px, py = pointer
-    inside = x <= px < x + w and y <= py < y + h
-    return cfg.hint_hover_opacity if inside else 1.0
+    return cfg.hint_hover_opacity if _contains(frame, pointer) else 1.0
+
+
+@dataclass(frozen=True)
+class ScreenInfo:
+    """画面1つぶんの範囲。矩形は (x, y, 幅, 高さ) で、座標系は各 OS のもの"""
+    frame: tuple    # 画面全体
+    work: tuple     # 作業領域（メニューバー・Dock・タスクバーを除く）
+
+
+def target_screens(mode, screens, pointer) -> list:
+    """表示モードに合わせて、窓を出す画面（ScreenInfo）の並びを返す
+
+    screens は先頭をメインの画面とする。pointer はポインタ位置 (x, y)。分からなければ None。
+      main            → メインの画面
+      pointer, follow → ポインタのある画面。どの画面にも入っていなければメインの画面
+      all             → 全部の画面
+    """
+    if not screens:
+        return []
+    if mode == "all":
+        return list(screens)
+    if mode in ("pointer", "follow") and pointer is not None:
+        for screen in screens:
+            if _contains(screen.frame, pointer):
+                return [screen]
+    return [screens[0]]
 
 
 def toast_text(cfg: Config, layer: int) -> str:
