@@ -38,9 +38,10 @@ except ImportError:
 from napepro_common import (
     GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
     MENU_ITEMS, ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup, dpi_changed, dpi_text,
-    duration_arg, last_state, load_config, parse_config, pick_raw_device, save_config_value, toast_text,
+    duration_arg, front_app_label, last_state, load_config, parse_config, pick_raw_device, save_config_value,
+    toast_text,
 )
-from napepro_hud_win import HintHUD, screen_infos
+from napepro_hud_win import HintHUD, foreground_app, screen_infos
 
 DEMO_INTERVAL_MS = 2500     # --demo でレイヤーを切り替える間隔
 
@@ -211,8 +212,48 @@ def tray_items(pystray, q, get_cfg):
     return items
 
 
-def setup_tray(root, q, get_cfg):
-    """pystray があればトレイアイコンを出す（任意）。設定の切り替えと終了のメニューを付ける"""
+def _app_label(get_app):
+    def text(_item):
+        return front_app_label(get_app())
+    return text
+
+
+def _app_known(get_app):
+    def enabled(_item):
+        return get_app() is not None
+    return enabled
+
+
+def _copy_app_action(q):
+    def action():
+        q.put(("copy_app", None))
+    return action
+
+
+def app_items(pystray, q, get_app):
+    """トレイのメニューの先頭に置く、前面のアプリの項目と区切り線
+
+    表示と選べるかどうかは開くたびに get_app() から決める。選ばれたらキューに ("copy_app", None) を入れ、
+    Tk のスレッドでクリップボードに写す（トレイのスレッドでは Tk に触れない）。
+    """
+    return [pystray.MenuItem(_app_label(get_app), _copy_app_action(q), enabled=_app_known(get_app)),
+            pystray.Menu.SEPARATOR]
+
+
+def check_front_app(huds, read_app, on_change):
+    """前面のアプリを確かめ、変わっていればヒントに伝えて on_change を呼ぶ（Tk のスレッドで呼ぶ）
+
+    read_app(previous) は直前のアプリを受け取り、今のアプリを返す（無視する窓のときは previous を返す）。
+    """
+    app = read_app(huds.app)
+    if app != huds.app:
+        huds.set_app(app)
+        if on_change is not None:
+            on_change()
+
+
+def setup_tray(root, q, get_cfg, get_app):
+    """pystray があればトレイアイコンを出す（任意）。前面のアプリの表示、設定の切り替えと終了のメニューを付ける"""
     try:
         import pystray
         from PIL import Image, ImageDraw
@@ -222,7 +263,7 @@ def setup_tray(root, q, get_cfg):
     d = ImageDraw.Draw(img)
     d.rectangle((8, 8, 56, 56), outline="white", width=4)
     d.text((18, 22), "NP", fill="white")
-    menu = pystray.Menu(*tray_items(pystray, q, get_cfg), pystray.Menu.SEPARATOR,
+    menu = pystray.Menu(*app_items(pystray, q, get_app), *tray_items(pystray, q, get_cfg), pystray.Menu.SEPARATOR,
                         pystray.MenuItem("Quit", lambda: root.after(0, root.destroy)))
     icon = pystray.Icon("napepro-toast", img, "Nape Pro Toast", menu=menu)
     threading.Thread(target=icon.run, daemon=True).start()
@@ -246,6 +287,7 @@ class Controller:
         self.hud = hud
         self.duration_override = duration_override
         self.on_reload = None    # 設定を読み直したあとに呼ぶ（トレイのチェック表示の更新用）
+        self.copy_text = None    # 文字列をクリップボードに写す（main で Tk のクリップボードにつなぐ）
 
     def handle(self, kind, value):
         if kind == "connect":
@@ -262,6 +304,10 @@ class Controller:
                 self.toast.show(dpi_text(value))
         elif kind == "set":
             self.set_value(*value)
+        elif kind == "copy_app":
+            app = self.hud.app
+            if app is not None and self.copy_text is not None:
+                self.copy_text(app.ident)
 
     def set_value(self, key, value):
         """メニューで選んだ値を layers.json に保存し、すぐに反映する（Tk のスレッドで呼ぶ）"""
@@ -321,9 +367,15 @@ def main():
     huds = HintGroup(cfg, lambda c, work: HintHUD(root, c, work), get_screens, root.winfo_pointerxy)
     ctl = Controller(cfg, watcher, toasts, huds, args.duration)
     q = queue.Queue()
-    tray = setup_tray(root, q, lambda: ctl.cfg)
+    tray = setup_tray(root, q, lambda: ctl.cfg, lambda: huds.app)
     if tray is not None:
         ctl.on_reload = tray.update_menu
+
+    def copy_text(text):
+        root.clipboard_clear()
+        root.clipboard_append(text)
+    ctl.copy_text = copy_text
+    own_pid = os.getpid()
 
     # どちらも途中で例外が起きても止まらないよう、次回の予約を finally で行う
     # （例外そのものは Tk が標準エラーに出す）
@@ -347,7 +399,11 @@ def main():
 
     def poll_pointer():
         try:
-            huds.poll_pointer()
+            try:
+                huds.poll_pointer()
+            finally:
+                check_front_app(huds, lambda previous: foreground_app(previous, own_pid),
+                                tray.update_menu if tray is not None else None)
         finally:
             root.after(int(HOVER_POLL * 1000), poll_pointer)
 

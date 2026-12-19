@@ -39,19 +39,21 @@ import traceback
 import objc
 from AppKit import (
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSPanel, NSTextField, NSColor,
-    NSFont, NSMenu, NSMenuItem,
+    NSFont, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString,
     NSStatusBar, NSAnimationContext, NSBackingStoreBuffered, NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel, NSStatusWindowLevel, NSApplicationActivationPolicyAccessory,
     NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
     NSWindowCollectionBehaviorStationary, NSVariableStatusItemLength,
+    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 )
 from Foundation import NSMakeRect, NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, MENU_ITEMS, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup, dpi_changed, dpi_text,
-    duration_arg, last_state, load_config, parse_config, pick_raw_device, save_config_value, toast_text,
+    ConfigError, ConfigWatcher, DeviceState, FrontApp, HintGroup, MenuToggle, ToastGroup, dpi_changed,
+    dpi_text, duration_arg, front_app_label, last_state, load_config, parse_config, pick_raw_device,
+    save_config_value, toast_text,
 )
 from napepro_hud_mac import HintHUD, pointer_location, screen_infos
 
@@ -210,9 +212,18 @@ def build_menu(actions):
 
     選べる項目は actions.menu_entries に [(項目, キー, 値, オン／オフか), ...] として覚え、tag をその添字にする。
     オン／オフの項目の値は True（チェックの判定用）で、選ばれたら今の値を反転して保存する。
+    先頭には前面のアプリの項目（actions.app_item）と区切り線を置く。表示は開く直前に付け直す。
     """
     menu = NSMenu.alloc().init()
+    menu.setAutoenablesItems_(False)    # 前面のアプリの項目を選べるかどうかを自分で決める
     entries = []
+
+    app_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(front_app_label(None), "copyApp:", "")
+    app_item.setTarget_(actions)
+    app_item.setEnabled_(False)
+    menu.addItem_(app_item)
+    menu.addItem_(NSMenuItem.separatorItem())
+    actions.app_item = app_item
 
     def add_entry(parent, title, key, value, toggle):
         item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "menuSelect:", "")
@@ -248,8 +259,32 @@ def update_menu_states(entries, cfg):
         item.setState_(MENU_ON if getattr(cfg, key) == value else MENU_OFF)
 
 
+def update_app_item(item, app):
+    """前面のアプリの項目の表示を付け直す。分からなければ選べなくする"""
+    item.setTitle_(front_app_label(app))
+    item.setEnabled_(app is not None)
+
+
+def front_app_of(running):
+    """NSRunningApplication から FrontApp を作る。識別子が何も取れなければ None"""
+    bundle = running.bundleIdentifier()
+    name = running.localizedName()
+    bundle = str(bundle) if bundle else None
+    name = str(name) if name else None
+    ids = tuple(x for x in (bundle, name) if x)
+    if not ids:
+        return None
+    return FrontApp(ids=ids, name=name or bundle, ident=bundle or name)
+
+
+def copy_to_pasteboard(text):
+    board = NSPasteboard.generalPasteboard()
+    board.clearContents()
+    board.setString_forType_(text, NSPasteboardTypeString)
+
+
 class AppActions(NSObject):
-    """メニュー項目と、画面構成の変更通知の受け手。ctl に Controller を持つ"""
+    """メニュー項目と、画面構成・前面のアプリの変更通知の受け手。ctl に Controller、huds に HintGroup を持つ"""
 
     def quit_(self, _sender):
         NSApplication.sharedApplication().terminate_(None)
@@ -271,9 +306,32 @@ class AppActions(NSObject):
             traceback.print_exc()
 
     def menuNeedsUpdate_(self, _menu):
-        """メニューを開く直前に、チェックをいまの設定に合わせる"""
+        """メニューを開く直前に、チェックと前面のアプリの表示をいまの状態に合わせる"""
         try:
             update_menu_states(self.menu_entries, self.ctl.cfg)
+        except Exception:
+            traceback.print_exc()
+        try:
+            update_app_item(self.app_item, self.huds.app)
+        except Exception:
+            traceback.print_exc()
+
+    def appActivated_(self, notification):
+        """前面のアプリが変わった（NSWorkspace の通知）。自分が前面になったときは直前のアプリを保つ"""
+        try:
+            running = notification.userInfo()[NSWorkspaceApplicationKey]
+            if running.processIdentifier() == os.getpid():
+                return
+            self.huds.set_app(front_app_of(running))
+        except Exception:
+            traceback.print_exc()
+
+    def copyApp_(self, _sender):
+        """前面のアプリの識別子をクリップボードに写す（layers.json の apps のキーに使う）"""
+        try:
+            app = self.huds.app
+            if app is not None:
+                copy_to_pasteboard(app.ident)
         except Exception:
             traceback.print_exc()
 
@@ -454,8 +512,17 @@ def main():
     actions = AppActions.alloc().init()
     actions.ctl = ctl
     actions.on_screens_changed = huds.screens_changed
+    actions.huds = huds
     NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
         actions, "screensChanged:", NSApplicationDidChangeScreenParametersNotification, None)
+
+    # 前面のアプリ。起動時に一度取り、その後は切り替わりの通知で受け取る
+    workspace = NSWorkspace.sharedWorkspace()
+    workspace.notificationCenter().addObserver_selector_name_object_(
+        actions, "appActivated:", NSWorkspaceDidActivateApplicationNotification, None)
+    first = workspace.frontmostApplication()
+    if first is not None and first.processIdentifier() != os.getpid():
+        huds.set_app(front_app_of(first))
 
     # メニューバーの「NP」。設定の切り替えと終了
     status = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)

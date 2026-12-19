@@ -36,7 +36,7 @@ from AppKit import (
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
 
-from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor
+from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor, same_hint_display
 
 SKEW = math.tan(math.radians(9))    # tactical の傾き
 ROW_STAGGER = 0.03                  # 行ごとの滑り込みの遅れ（秒）
@@ -540,8 +540,10 @@ class HintHUD:
     # ---- 公開
 
     def apply_config(self, cfg):
+        old = self.cfg
         self.cfg = cfg
-        self._refresh()
+        if not same_hint_display(old, cfg, self.layer):
+            self._refresh()
 
     def set_layer(self, layer):
         if layer == self.layer and (self.style is not None) == self._shown:

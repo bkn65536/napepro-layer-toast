@@ -25,16 +25,18 @@ except ImportError:
 import queue  # noqa: E402
 
 import napepro_toast_win as toast_win  # noqa: E402
+import napepro_hud_win as hud_win  # noqa: E402
 
 
 class FakeTrayItem:
     """pystray.MenuItem の代わり。受け取った引数を覚える"""
 
-    def __init__(self, text, action, checked=None, radio=False):
+    def __init__(self, text, action, checked=None, radio=False, enabled=True):
         self.text = text
         self.action = action
         self.checked = checked
         self.radio = radio
+        self.enabled = enabled
 
 
 class FakeTrayMenu:
@@ -68,6 +70,39 @@ class FakeHuds:
         self.applied.append(cfg)
 
 
+class FakeAppHuds:
+    """前面のアプリを受け取る HintGroup の代わり"""
+
+    def __init__(self):
+        self.app = None
+        self.apps = []
+
+    def set_app(self, app):
+        self.app = app
+        self.apps.append(app)
+
+
+FINDER = nc.FrontApp(ids=("com.apple.finder", "Finder"), name="Finder", ident="com.apple.finder")
+
+
+class FakeRunningApp:
+    """NSRunningApplication の代わり"""
+
+    def __init__(self, bundle, name, pid=99999):
+        self._bundle = bundle
+        self._name = name
+        self._pid = pid
+
+    def bundleIdentifier(self):
+        return self._bundle
+
+    def localizedName(self):
+        return self._name
+
+    def processIdentifier(self):
+        return self._pid
+
+
 def entry_count():
     return sum(1 if isinstance(item, nc.MenuToggle) else len(item.options)
                for item in nc.MENU_ITEMS if item is not None)
@@ -99,8 +134,10 @@ class ConfigFileCase(unittest.TestCase):
 class MacMenu(unittest.TestCase):
     def setUp(self):
         self.ctl = FakeCtl(nc.parse_config({"hint_style": "sumi", "show_dpi": False}))
+        self.huds = FakeAppHuds()
         self.actions = toast_mac.AppActions.alloc().init()
         self.actions.ctl = self.ctl
+        self.actions.huds = self.huds
         self.menu = toast_mac.build_menu(self.actions)
 
     def item(self, key, value):
@@ -112,7 +149,9 @@ class MacMenu(unittest.TestCase):
     def test_every_option_has_an_item(self):
         self.assertEqual(len(self.actions.menu_entries), entry_count())
         titles = [self.menu.itemAtIndex_(i).title() for i in range(self.menu.numberOfItems())]
-        self.assertEqual(titles[0], "ヒントを表示")
+        self.assertEqual(titles[0], "前面のアプリ: 不明")
+        self.assertTrue(self.menu.itemAtIndex_(1).isSeparatorItem())
+        self.assertEqual(titles[2], "ヒントを表示")
         self.assertEqual(titles[-1], "Quit Nape Pro Toast")
 
     def test_choice_saves_value(self):
@@ -129,6 +168,59 @@ class MacMenu(unittest.TestCase):
         self.assertEqual(self.item("hint_style", "tactical").state(), 0)
         self.assertEqual(self.item("show_dpi", True).state(), 0)
         self.assertEqual(self.item("show_hints", True).state(), 1)
+
+    def test_app_item_unknown_is_disabled(self):
+        self.assertFalse(self.menu.autoenablesItems())  # 選べるかどうかを自分で決める
+        self.actions.menuNeedsUpdate_(self.menu)
+        item = self.menu.itemAtIndex_(0)
+        self.assertEqual(item.title(), "前面のアプリ: 不明")
+        self.assertFalse(item.isEnabled())
+
+    def test_app_item_follows_front_app(self):
+        self.huds.app = FINDER
+        self.actions.menuNeedsUpdate_(self.menu)
+        item = self.menu.itemAtIndex_(0)
+        self.assertEqual(item.title(), "前面のアプリ: Finder（com.apple.finder）")
+        self.assertTrue(item.isEnabled())
+
+    def test_app_item_copies_ident(self):
+        self.huds.app = FINDER
+        with mock.patch.object(toast_mac, "copy_to_pasteboard") as copy:
+            self.actions.copyApp_(self.menu.itemAtIndex_(0))
+        copy.assert_called_once_with("com.apple.finder")
+
+    def test_copy_without_app_does_nothing(self):
+        with mock.patch.object(toast_mac, "copy_to_pasteboard") as copy:
+            self.actions.copyApp_(self.menu.itemAtIndex_(0))
+        copy.assert_not_called()
+
+
+@unittest.skipIf(toast_mac is None, "PyObjC がない")
+class MacFrontApp(unittest.TestCase):
+    def setUp(self):
+        self.huds = FakeAppHuds()
+        self.actions = toast_mac.AppActions.alloc().init()
+        self.actions.huds = self.huds
+
+    def activate(self, running):
+        note = types.SimpleNamespace(userInfo=lambda: {toast_mac.NSWorkspaceApplicationKey: running})
+        self.actions.appActivated_(note)
+
+    def test_activation_sets_front_app(self):
+        self.activate(FakeRunningApp("com.apple.finder", "Finder"))
+        self.assertEqual(self.huds.apps, [FINDER])
+
+    def test_own_process_is_ignored(self):
+        self.activate(FakeRunningApp("org.python.python", "Python", pid=os.getpid()))
+        self.assertEqual(self.huds.apps, [])
+
+    def test_app_without_bundle_id(self):
+        self.activate(FakeRunningApp(None, "MyTool"))
+        self.assertEqual(self.huds.apps, [nc.FrontApp(ids=("MyTool",), name="MyTool", ident="MyTool")])
+
+    def test_app_without_bundle_id_and_name(self):
+        self.activate(FakeRunningApp(None, None))
+        self.assertEqual(self.huds.apps, [None])
 
 
 @unittest.skipIf(toast_mac is None, "PyObjC がない")
@@ -194,6 +286,95 @@ class WinTray(unittest.TestCase):
         item = self.top("ヒントを表示")
         self.cfg = nc.parse_config({})      # 設定を読み直した後の状態
         self.assertTrue(item.checked(item))
+
+
+CODE = nc.FrontApp(ids=("Code.exe",), name="Code.exe", ident="Code.exe")
+
+
+class WinForeground(unittest.TestCase):
+    def test_no_window(self):
+        self.assertTrue(hud_win.ignore_foreground(None, 0, 100))
+
+    def test_own_process(self):
+        self.assertTrue(hud_win.ignore_foreground("TkTopLevel", 100, 100))
+
+    def test_taskbar_and_tray(self):
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+                    "TopLevelWindowForOverflowXamlIsland"):
+            with self.subTest(cls=cls):
+                self.assertTrue(hud_win.ignore_foreground(cls, 200, 100))
+
+    def test_normal_window(self):
+        self.assertFalse(hud_win.ignore_foreground("Chrome_WidgetWin_1", 200, 100))
+
+
+class WinAppItem(unittest.TestCase):
+    def setUp(self):
+        self.q = queue.Queue()
+        self.app = None
+        self.items = toast_win.app_items(FAKE_PYSTRAY, self.q, lambda: self.app)
+
+    def test_text_follows_front_app(self):
+        self.assertEqual(len(self.items), 2)
+        self.assertIs(self.items[1], FakeTrayMenu.SEPARATOR)
+        item = self.items[0]
+        self.assertEqual(item.text(item), "前面のアプリ: 不明")
+        self.app = CODE
+        self.assertEqual(item.text(item), "前面のアプリ: Code.exe")
+
+    def test_enabled_follows_front_app(self):
+        item = self.items[0]
+        self.assertFalse(item.enabled(item))
+        self.app = CODE
+        self.assertTrue(item.enabled(item))
+
+    def test_select_puts_copy_app(self):
+        self.items[0].action()
+        self.assertEqual(self.q.get_nowait(), ("copy_app", None))
+
+
+class WinCheckFrontApp(unittest.TestCase):
+    def test_change_reaches_huds_and_tray(self):
+        huds = FakeAppHuds()
+        changed = []
+        toast_win.check_front_app(huds, lambda previous: CODE, lambda: changed.append(True))
+        self.assertEqual(huds.apps, [CODE])
+        self.assertEqual(changed, [True])
+        seen = []
+
+        def read_app(previous):
+            seen.append(previous)
+            return CODE
+
+        toast_win.check_front_app(huds, read_app, lambda: changed.append(True))
+        self.assertEqual(seen, [CODE])          # 直前のアプリを渡す（無視する窓のときに保つため）
+        self.assertEqual(huds.apps, [CODE])     # 同じアプリなら何もしない
+        self.assertEqual(changed, [True])
+
+    def test_unknown_to_unknown_does_nothing(self):
+        huds = FakeAppHuds()
+        changed = []
+        toast_win.check_front_app(huds, lambda previous: None, lambda: changed.append(True))
+        self.assertEqual(huds.apps, [])
+        self.assertEqual(changed, [])
+
+
+class WinCopyApp(unittest.TestCase):
+    def make(self, app):
+        huds = FakeAppHuds()
+        huds.app = app
+        ctl = toast_win.Controller(nc.parse_config({}), None, None, huds, None)
+        self.copied = []
+        ctl.copy_text = self.copied.append
+        return ctl
+
+    def test_copy_app_copies_ident(self):
+        self.make(CODE).handle("copy_app", None)
+        self.assertEqual(self.copied, ["Code.exe"])
+
+    def test_copy_app_without_app_does_nothing(self):
+        self.make(None).handle("copy_app", None)
+        self.assertEqual(self.copied, [])
 
 
 class WinSetValue(ConfigFileCase):

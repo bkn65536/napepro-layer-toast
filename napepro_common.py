@@ -13,7 +13,7 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 KEYCHRON_VID = 0x3434
@@ -71,6 +71,7 @@ class Config:
     hint_display: str = DEFAULT_DISPLAY
     toast_display: str = DEFAULT_DISPLAY
     colors: dict = field(default_factory=dict)      # 1 -> "#F2B13E"
+    apps: dict = field(default_factory=dict)        # "photoshop" -> {0: (("M1", "ブラシ"),), 2: ()}
     warnings: tuple = ()
 
 
@@ -83,6 +84,18 @@ class HintView:
     name: str       # "Nav"（名前がなければ "Layer 1"）
     color: str      # "#F2B13E"
     rows: tuple     # (("M1", "コピー"), ...)
+
+
+@dataclass(frozen=True)
+class FrontApp:
+    """前面のアプリ
+
+    ids: 照合に使う識別子の並び（macOS は (bundle id, 表示名)、Windows は (実行ファイル名,)）。取れなかったものは入れない。
+    name: メニューに出す表示名。ident: メニューから写す識別子。
+    """
+    ids: tuple
+    name: str
+    ident: str
 
 
 @dataclass(frozen=True)
@@ -128,18 +141,19 @@ def _layer_key(key):
     return layer if layer >= 0 else None
 
 
-def _parse_hints(raw, warn):
+def _parse_hints(raw, warn, label="hints", allow_empty=False):
+    """hints を検証する。allow_empty なら空の配列を空のタプルとして残す（アプリ用のヒントでレイヤーを消すため）"""
     if not isinstance(raw, dict):
-        warn("hints はレイヤー番号をキーにしたオブジェクトで書いてください")
+        warn(f"{label} はレイヤー番号をキーにしたオブジェクトで書いてください")
         return {}
     hints = {}
     for key, rows in raw.items():
         layer = _layer_key(key)
         if layer is None:
-            warn(f"hints のキー {key!r} はレイヤー番号ではありません")
+            warn(f"{label} のキー {key!r} はレイヤー番号ではありません")
             continue
         if not isinstance(rows, list):
-            warn(f"hints[{key}] は配列で書いてください")
+            warn(f"{label}[{key}] は配列で書いてください")
             continue
         valid = []
         for i, row in enumerate(rows):
@@ -147,10 +161,44 @@ def _parse_hints(raw, warn):
                     and isinstance(row[0], str) and isinstance(row[1], str)):
                 valid.append((row[0], row[1]))
             else:
-                warn(f'hints[{key}] の {i + 1} 行目は ["ボタン", "機能"] の形で書いてください')
+                warn(f'{label}[{key}] の {i + 1} 行目は ["ボタン", "機能"] の形で書いてください')
         if valid:
             hints[layer] = tuple(valid)
+        elif allow_empty and not rows:
+            hints[layer] = ()
     return hints
+
+
+def _app_key(name):
+    """アプリのキーを照合用の形にする（小文字にし、末尾の .exe を除く）"""
+    key = str(name).lower()
+    return key[:-4] if key.endswith(".exe") else key
+
+
+def _parse_apps(raw, warn):
+    if not isinstance(raw, dict):
+        warn("apps はアプリの識別子をキーにしたオブジェクトで書いてください")
+        return {}
+    apps = {}
+    first_names = {}
+    for name, value in raw.items():
+        if not isinstance(value, dict):
+            warn(f'apps[{name}] は {{"hints": {{...}}}} の形で書いてください')
+            continue
+        app_key = _app_key(name)
+        if not app_key:
+            warn(f"apps[{name}] はアプリの識別子になっていません")
+            continue
+        if app_key in apps:
+            warn(f"apps[{name}] は apps[{first_names[app_key]}] と同じアプリを指すため読み飛ばします")
+            continue
+        for key in value:
+            if key != "hints":
+                warn(f"apps[{name}] のキー {key!r} は使えません（hints だけ書けます）")
+        first_names[app_key] = name
+        apps[app_key] = _parse_hints(value.get("hints", {}), warn,
+                                            label=f"apps[{name}].hints", allow_empty=True)
+    return apps
 
 
 def _parse_colors(raw, warn):
@@ -264,6 +312,7 @@ def parse_config(raw) -> Config:
         hint_display=hint_display,
         toast_display=toast_display,
         colors=_parse_colors(raw["colors"], warn) if "colors" in raw else {},
+        apps=_parse_apps(raw["apps"], warn) if "apps" in raw else {},
         warnings=tuple(warnings),
     )
 
@@ -428,6 +477,36 @@ def layer_color(cfg: Config, layer: int) -> str:
     return cfg.colors.get(layer) or PALETTE[layer % len(PALETTE)]
 
 
+def hints_for_app(cfg: Config, app: Optional[FrontApp]) -> dict:
+    """前面のアプリに合わせた hints を返す
+
+    app.ids を前から順に照合し、最初に一致したアプリの hints に書いたレイヤーだけ差し替える。
+    空のタプルのレイヤーは取り除く。一致しない、または app が None なら cfg.hints をそのまま返す。
+    """
+    if app is None:
+        return cfg.hints
+    for ident in app.ids:
+        layers = cfg.apps.get(_app_key(ident))
+        if layers is not None:
+            merged = dict(cfg.hints)
+            for layer, rows in layers.items():
+                if rows:
+                    merged[layer] = rows
+                else:
+                    merged.pop(layer, None)
+            return merged
+    return cfg.hints
+
+
+def front_app_label(app: Optional[FrontApp]) -> str:
+    """メニューの先頭に出す前面のアプリの表示"""
+    if app is None:
+        return "前面のアプリ: 不明"
+    if app.name != app.ident:
+        return f"前面のアプリ: {app.name}（{app.ident}）"
+    return f"前面のアプリ: {app.ident}"
+
+
 def hint_view(cfg: Config, layer) -> Optional[HintView]:
     """そのレイヤーのヒント表示データ。ヒントの定義がなければ None"""
     if layer is None:
@@ -443,6 +522,12 @@ def hint_view(cfg: Config, layer) -> Optional[HintView]:
         color=layer_color(cfg, layer),
         rows=rows,
     )
+
+
+def same_hint_display(old: Config, new: Config, layer) -> bool:
+    """設定が変わっても、そのレイヤーのヒント表示と他の設定が同じなら True（描き直し不要）"""
+    return (hint_view(old, layer) == hint_view(new, layer)
+            and replace(old, hints={}) == replace(new, hints={}))
 
 
 def _contains(rect, point) -> bool:
@@ -505,10 +590,13 @@ class HintGroup:
     窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
     cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
+    窓に渡す設定は、hints を前面のアプリ（app）に合わせたもの。cfg は読み込んだ設定そのものを持つ。
     """
 
     def __init__(self, cfg, make_hud, get_screens, get_pointer):
         self.cfg = cfg
+        self.app = None     # 前面のアプリ（FrontApp か None）
+        self._view = cfg    # 窓に渡している設定（hints を app に合わせたもの）
         self.layer = None
         self._make_hud = make_hud
         self._get_screens = get_screens
@@ -520,11 +608,27 @@ class HintGroup:
     def apply_config(self, cfg):
         was_shown = self.cfg.show_hints
         self.cfg = cfg
+        self._view = self._view_for(cfg)
         self._retarget()
         for hud, _ in self._huds:
-            hud.apply_config(cfg)
+            hud.apply_config(self._view)
             if cfg.show_hints != was_shown:
                 hud.set_layer(self._shown_layer())
+
+    def set_app(self, app):
+        """前面のアプリを覚える。合わせたヒントが今と違うときだけ、窓に新しい設定を渡す"""
+        self.app = app
+        view = self._view_for(self.cfg)
+        if view.hints == self._view.hints:
+            return
+        self._view = view
+        for hud, _ in self._huds:
+            hud.apply_config(view)
+
+    def _view_for(self, cfg):
+        """cfg の hints を前面のアプリに合わせた設定"""
+        hints = hints_for_app(cfg, self.app)
+        return cfg if hints == cfg.hints else replace(cfg, hints=hints)
 
     def set_layer(self, layer):
         self.layer = layer
@@ -566,7 +670,7 @@ class HintGroup:
                     hud.move_to(work)
                     self._huds[i] = (hud, work)
             else:
-                hud = self._make_hud(self.cfg, work)
+                hud = self._make_hud(self._view, work)
                 hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 
