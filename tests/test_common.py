@@ -656,6 +656,95 @@ class RawDevice(unittest.TestCase):
         self.assertIsNone(nc.pick_raw_device([]))
 
 
+# 最上位のキーと同じ文字列が、入れ子のオブジェクト・names の値・hints の行にも出てくる設定
+SAMPLE_TEXT = """{
+  "names": {
+    "0": "hint_style"
+  },
+  "extra": {"hint_style": "plain"},
+  "show_dpi": true,
+  "hints": {
+    "0": [
+      ["M1", "Ctrl"],
+      ["hint_style", "sumi"]
+    ]
+  },
+  "hint_style": "tactical"
+}
+"""
+
+
+class ReplaceTopLevelValue(unittest.TestCase):
+    def test_replaces_only_top_level_string_value(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "hint_style", "cyber")
+        self.assertEqual(new, SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+
+    def test_replaces_bool_value(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "show_dpi", False)
+        self.assertEqual(new, SAMPLE_TEXT.replace('"show_dpi": true', '"show_dpi": false'))
+
+    def test_adds_missing_key_with_same_indent(self):
+        new = nc.replace_top_level_value(SAMPLE_TEXT, "show_hints", False)
+        self.assertEqual(new, SAMPLE_TEXT.replace('"hint_style": "tactical"\n}',
+                                                  '"hint_style": "tactical",\n  "show_hints": false\n}'))
+
+    def test_adds_to_empty_object(self):
+        self.assertEqual(nc.replace_top_level_value("{}\n", "show_dpi", False), '{\n  "show_dpi": false\n}\n')
+
+    def test_keeps_crlf(self):
+        text = '{\r\n  "a": 1\r\n}\r\n'
+        self.assertEqual(nc.replace_top_level_value(text, "show_dpi", False),
+                         '{\r\n  "a": 1,\r\n  "show_dpi": false\r\n}\r\n')
+
+    def test_broken_json_raises(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value("{ broken", "show_dpi", False)
+
+    def test_top_level_must_be_object(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value("[1, 2]", "show_dpi", False)
+
+    def test_non_scalar_value_cannot_be_replaced(self):
+        with self.assertRaises(nc.ConfigError):
+            nc.replace_top_level_value(SAMPLE_TEXT, "hints", "x")
+
+
+class SaveConfigValue(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "layers.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def read(self):
+        with open(self.path, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def test_saves_value(self):
+        self.write(SAMPLE_TEXT)
+        nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertEqual(self.read(), SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+        self.assertEqual(nc.load_config(self.path).hint_style, "cyber")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])    # 一時ファイルを残さない
+
+    def test_creates_missing_file(self):
+        nc.save_config_value(self.path, "show_hints", False)
+        self.assertEqual(self.read(), '{\n  "show_hints": false\n}\n')
+        self.assertIs(nc.load_config(self.path).show_hints, False)
+
+    def test_broken_file_is_left_untouched(self):
+        self.write("{ broken")
+        with self.assertRaises(nc.ConfigError):
+            nc.save_config_value(self.path, "show_dpi", False)
+        self.assertEqual(self.read(), "{ broken")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+
 class Loading(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

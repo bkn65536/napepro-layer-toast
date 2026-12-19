@@ -1,7 +1,7 @@
 """
 Nape Pro Layer Toast: OS に依存しない共通処理
 
-設定ファイル (layers.json) の読込・検証・再読込、レイヤーの色の割当、
+設定ファイル (layers.json) の読込・検証・再読込・値の書き換え、レイヤーの色の割当、
 ヒント表示用のデータ生成、Raw HID レポートの解析を受け持つ。
 標準ライブラリだけで動き、GUI には触れない。
 """
@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -277,6 +278,99 @@ def load_config(path) -> Config:
     except (OSError, ValueError) as e:
         raise ConfigError(f"{path} を読めません: {e}") from e
     return parse_config(raw)
+
+
+# JSON の文字列・数値・true / false / null の値
+_JSON_SCALAR = r'(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)'
+
+
+def _loads_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _insert_top_level(text, key, literal):
+    """最後の } の前に "key": literal を足す。字下げと改行コードはファイルに合わせる"""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    end = text.rstrip().rfind("}")
+    head = text[:end].rstrip()
+    tail = text[end:]
+    entry = f"{json.dumps(key, ensure_ascii=False)}: {literal}"
+    if head.endswith("{"):
+        return f"{head}{newline}  {entry}{newline}{tail}"
+    m = re.search(r'^([ \t]+)"', text, re.M)
+    indent = m.group(1) if m else "  "
+    return f"{head},{newline}{indent}{entry}{newline}{tail}"
+
+
+def replace_top_level_value(text, key, value) -> str:
+    """設定ファイルの中身 text の、最上位の key の値だけを value に変えた文字列を返す
+
+    ほかの行（空白・改行・並び）はそのまま残す。key がなければ最後の } の前に足す。
+    書き換えたあとに読み直し、key の変更だけが入っていることを確かめる。できなければ ConfigError。
+    """
+    try:
+        old = json.loads(text)
+    except ValueError as e:
+        raise ConfigError(f"JSON として読めません: {e}") from e
+    if not isinstance(old, dict):
+        raise ConfigError("設定の最上位はオブジェクト（{ ... }）で書いてください")
+    expected = dict(old)
+    expected[key] = value
+    literal = json.dumps(value, ensure_ascii=False)
+    if key in old:
+        pattern = re.compile(r'("' + re.escape(key) + r'"\s*:\s*)' + _JSON_SCALAR)
+        for m in pattern.finditer(text):
+            new = text[:m.start()] + m.group(1) + literal + text[m.end():]
+            if _loads_or_none(new) == expected:
+                return new
+        raise ConfigError(f"{key} の値を書き換えられません")
+    new = _insert_top_level(text, key, literal)
+    if _loads_or_none(new) != expected:
+        raise ConfigError(f"{key} を書き足せません")
+    return new
+
+
+def save_config_value(path, key, value):
+    """設定ファイルの key の値を value にして保存する。値の部分だけを書き換え、ほかの行は変えない
+
+    ファイルがなければ {"key": value} だけのファイルを作る。
+    読めない・JSON が壊れている・書けないときは、ファイルに触れずに ConfigError を出す。
+    """
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = None
+    except OSError as e:
+        raise ConfigError(f"{path} を読めません: {e}") from e
+    if text is None:
+        new = json.dumps({key: value}, ensure_ascii=False, indent=2) + "\n"
+    else:
+        new = replace_top_level_value(text, key, value)
+    # 書きかけのファイルを読み直しに拾われないよう、一時ファイルに書いてから置き換える
+    folder = os.path.dirname(os.path.abspath(path))
+    try:
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".layers-", suffix=".tmp")
+    except OSError as e:
+        raise ConfigError(f"{path} に書けません: {e}") from e
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        if text is not None:
+            try:
+                os.chmod(tmp, os.stat(path).st_mode & 0o777)    # 元のファイルの権限を引き継ぐ
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise ConfigError(f"{path} に書けません: {e}") from e
 
 
 class ConfigWatcher:
