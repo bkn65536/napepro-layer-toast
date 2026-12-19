@@ -339,6 +339,7 @@ def save_config_value(path, key, value):
     ファイルがなければ {"key": value} だけのファイルを作る。
     読めない・JSON が壊れている・書けないときは、ファイルに触れずに ConfigError を出す。
     """
+    path = os.path.realpath(path)    # シンボリックリンクはリンク先を書き換え、リンクそのものは残す
     try:
         with open(path, encoding="utf-8", newline="") as f:
             text = f.read()
@@ -350,27 +351,41 @@ def save_config_value(path, key, value):
         new = json.dumps({key: value}, ensure_ascii=False, indent=2) + "\n"
     else:
         new = replace_top_level_value(text, key, value)
+        if new == text:
+            return    # 変わらないなら書かない（読み直しでヒントのアニメーションをやり直さないため）
     # 書きかけのファイルを読み直しに拾われないよう、一時ファイルに書いてから置き換える
-    folder = os.path.dirname(os.path.abspath(path))
+    folder = os.path.dirname(path)
     try:
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".layers-", suffix=".tmp")
     except OSError as e:
         raise ConfigError(f"{path} に書けません: {e}") from e
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        try:
+            f = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
             f.write(new)
-        if text is not None:
-            try:
-                os.chmod(tmp, os.stat(path).st_mode & 0o777)    # 元のファイルの権限を引き継ぐ
-            except OSError:
-                pass
+        try:
+            if text is not None:
+                mode = os.stat(path).st_mode & 0o777    # 元のファイルの権限を引き継ぐ
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                mode = 0o666 & ~umask    # 新しく作るファイルは、ふつうの作り方と同じ権限にする
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
         os.replace(tmp, path)
-    except OSError as e:
+    except BaseException as e:
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        raise ConfigError(f"{path} に書けません: {e}") from e
+        if isinstance(e, OSError):
+            raise ConfigError(f"{path} に書けません: {e}") from e
+        raise
 
 
 class ConfigWatcher:

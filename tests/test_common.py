@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -742,6 +743,70 @@ class SaveConfigValue(unittest.TestCase):
         with self.assertRaises(nc.ConfigError):
             nc.save_config_value(self.path, "show_dpi", False)
         self.assertEqual(self.read(), "{ broken")
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+
+    def test_symlink_is_kept(self):
+        real = os.path.join(self.dir.name, "real.json")
+        with open(real, "w", encoding="utf-8", newline="") as f:
+            f.write(SAMPLE_TEXT)
+        try:
+            os.symlink(real, self.path)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("シンボリックリンクを作れない")
+        nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertTrue(os.path.islink(self.path))
+        with open(real, encoding="utf-8", newline="") as f:
+            self.assertEqual(f.read(), SAMPLE_TEXT.replace('"hint_style": "tactical"', '"hint_style": "cyber"'))
+
+    @unittest.skipIf(os.name == "nt", "Windows にはファイルの権限ビットがない")
+    def test_created_file_mode_follows_umask(self):
+        old = os.umask(0o022)
+        try:
+            nc.save_config_value(self.path, "show_hints", False)
+        finally:
+            os.umask(old)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o666 & ~0o022)
+
+    def test_same_value_does_not_rewrite(self):
+        self.write(SAMPLE_TEXT)
+        os.utime(self.path, ns=(1_000_000_000, 1_000_000_000))
+        before = os.stat(self.path).st_mtime_ns
+        nc.save_config_value(self.path, "hint_style", "tactical")
+        self.assertEqual(os.stat(self.path).st_mtime_ns, before)
+        self.assertEqual(self.read(), SAMPLE_TEXT)
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+    def test_duplicate_key_changes_last(self):
+        self.write('{\n  "show_dpi": true,\n  "show_dpi": false\n}\n')
+        nc.save_config_value(self.path, "show_dpi", True)
+        self.assertEqual(self.read(), '{\n  "show_dpi": true,\n  "show_dpi": true\n}\n')
+
+    def test_append_with_blank_line_before_brace(self):
+        self.write('{\n  "a": 1\n\n}\n')
+        nc.save_config_value(self.path, "show_dpi", False)
+        data = json.loads(self.read())
+        self.assertEqual(data, {"a": 1, "show_dpi": False})
+
+    def test_append_to_single_line_file(self):
+        self.write('{"a": 1}')
+        nc.save_config_value(self.path, "show_dpi", False)
+        self.assertEqual(json.loads(self.read()), {"a": 1, "show_dpi": False})
+        nc.load_config(self.path)
+
+    def test_write_failure_cleans_up(self):
+        self.write(SAMPLE_TEXT)
+        with mock.patch.object(nc.os, "replace", side_effect=OSError("boom")):
+            with self.assertRaises(nc.ConfigError):
+                nc.save_config_value(self.path, "hint_style", "cyber")
+        self.assertEqual(self.read(), SAMPLE_TEXT)
+        self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
+
+    def test_non_os_error_also_cleans_up(self):
+        self.write(SAMPLE_TEXT)
+        with mock.patch.object(nc.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                nc.save_config_value(self.path, "hint_style", "cyber")
         self.assertEqual(os.listdir(self.dir.name), ["layers.json"])
 
 

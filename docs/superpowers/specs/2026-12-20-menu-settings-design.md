@@ -59,13 +59,16 @@ NP
 
 ### `save_config_value(path, key, value)`（`napepro_common.py`）
 
-- ファイルを読み、`replace_top_level_value` で書き換え、同じフォルダーの一時ファイルに書いてから `os.replace` で置き換える。書きかけのファイルを読み直しに拾われないようにするため。
+- 先に `os.path.realpath` でパスを解決する（`layers.json` がシンボリックリンクでも、リンクを残してリンク先を書き換える）。
+- ファイルを読み、`replace_top_level_value` で書き換え、同じフォルダーの一時ファイルに書いてから `os.replace` で置き換える。書きかけのファイルを読み直しに拾われないようにするため。書き込みの途中でどんな例外が起きても、一時ファイルは消す。
+- 書き換えても中身が変わらないとき（今選ばれている値をもう一度選んだとき）は、ファイルに書かずに戻る。読み直しでヒントのアニメーションがやり直されるのを防ぐため。
+- 既存のファイルは元の権限を引き継ぐ。新しく作るファイルは、一時ファイルの既定（0600）ではなく、umask に従った権限（`0o666 & ~umask`）にする。
 - ファイルがないときは、`{"key": value}` だけのファイルを作る（字下げは空白2つ、末尾に改行）。
 - 今のファイルが JSON として壊れている、または読めない・書けないときは、ファイルに触れずに `ConfigError` を出す。
 
 ### 保存したあと
 
-- Controller に `set_value(key, value)` を足す。`save_config_value` で保存し、成功したら1秒待たずにその場で `poll_config()` を呼んで反映する。
+- Controller に `set_value(key, value)` を足す。`save_config_value` で保存し、成功したら1秒待たずにその場で読み直して反映する。macOS は `_reload_config()` を呼ぶ（`poll_config()` は自分で次回の予約をするため、直接呼ぶと予約が重なる）。Windows は `poll_config()` を呼ぶ。
 - 保存できなかったときは、コンソールに `! メニューの変更を保存できません: <理由>` と出し、設定は変えない。
 - メニューのチェック表示は、いま反映されている設定（`ctl.cfg`）から作る。手で `layers.json` を書き換えたときも、読み直した設定に合わせて表示が変わる。
 
@@ -83,7 +86,7 @@ NP
 
 ### macOS（`napepro_toast.py`）
 
-- `MENU_ITEMS` から `NSMenu` を作る。選択肢はサブメニューにする。各項目の `representedObject` にキーと値を持たせ、行き先は `AppActions.menuSelect:` にする。
+- `MENU_ITEMS` から `NSMenu` を作る。選択肢はサブメニューにする。各項目の `tag` に `actions.menu_entries` の添字を入れ、そこからキーと値を引く（`representedObject` は使わない）。行き先は `AppActions.menuSelect:` にする。
   - オン／オフの項目は、選ぶと今の値を反転した値を保存する。
 - `AppActions` に Controller を持たせる。`menuSelect:` はメインスレッドで呼ばれるので、そのまま `ctl.set_value(key, value)` を呼ぶ。
 - チェック表示は、メニューを開く直前に付け直す。上のメニューの delegate を `AppActions` にし、`menuNeedsUpdate:` で、サブメニューを含む全項目の `state` を `ctl.cfg` から設定する。
@@ -92,7 +95,7 @@ NP
 
 - `setup_tray` で、`MENU_ITEMS` から pystray のメニューを作る。
   - オン／オフの項目は `checked=` に今の値を返す関数を渡す。選択肢は `pystray.Menu` のサブメニューにし、各項目は `checked=`（今の値と同じか）と `radio=True` にする。
-  - pystray はメニューを開くたびに `checked` を読み直すので、表示は常に今の設定に合う。
+  - pystray の win32 版は、メニューを作り直す `update_menu()` のときだけ `checked` を評価し、メニューを開くたびには読み直さない。そのため Controller が設定を読み直すたびに（メニューでの変更でも、手での `layers.json` の編集でも）`tray.update_menu()` を呼ぶ。`Controller.on_reload` にこれをつなぎ、`poll_config()` が読み直しに成功したあとに呼ぶ。保存に失敗したときは呼ばない。
 - pystray のメニューの処理はトレイのスレッドで動く。そこではファイルに触れず、既存のキューに `("set", (key, value))` を入れる。Tk のスレッドの `poll()` が取り出し、`Controller.handle` から `set_value` を呼ぶ。
 - pystray と pillow が入っていなければ、今と同じくトレイ自体を出さない（メニューからは変えられない）。
 
