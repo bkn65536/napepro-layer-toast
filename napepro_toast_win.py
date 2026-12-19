@@ -36,11 +36,11 @@ except ImportError:
     hid = None
 
 from napepro_common import (
-    GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
-    pick_raw_device, toast_text,
+    GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
+    ConfigError, ConfigWatcher, DeviceState, HintGroup, ToastGroup, dpi_changed, dpi_text, duration_arg,
+    last_state, load_config, parse_config, pick_raw_device, toast_text,
 )
-from napepro_hud_win import HintHUD
+from napepro_hud_win import HintHUD, screen_infos
 
 DEMO_INTERVAL_MS = 2500     # --demo でレイヤーを切り替える間隔
 
@@ -139,15 +139,16 @@ class Toast:
         self.label.pack()
         w.withdraw()
 
-    def show(self, text):
+    def show(self, text, work):
         if self.after_id:
             self.root.after_cancel(self.after_id)
             self.after_id = None
         self.label.config(text=text)
         self.win.update_idletasks()
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        x, y = (sw - w) // 2, sh - h - 110
+        x0, y0, area_w, area_h = work
+        x = int(x0 + (area_w - w) // 2)
+        y = int(y0 + area_h - h - 62)  # 従来（画面下端から 110px、タスクバー 48px を想定）とほぼ同じ高さ
         self.win.geometry(f"{w}x{h}+{x}+{y}")
         self.win.attributes("-alpha", 0.92)
         self.win.deiconify()
@@ -161,6 +162,13 @@ class Toast:
             return
         self.win.attributes("-alpha", 0.92 * step / self.FADE_STEPS)
         self.after_id = self.root.after(self.FADE_MS, self._fade, step - 1)
+
+    def close(self):
+        """窓を閉じる。フェードの予約も取り消す"""
+        if self.after_id:
+            self.root.after_cancel(self.after_id)
+            self.after_id = None
+        self.win.destroy()
 
 
 def setup_tray(root):
@@ -220,6 +228,7 @@ class Controller:
             log("config reloaded")
             report_warnings(cfg)
             self.cfg = cfg
+            self.toast.mode = cfg.toast_display
             self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
 
@@ -250,9 +259,12 @@ def main():
 
     root = tk.Tk()
     root.withdraw()
-    toast = Toast(root, duration)
-    hud = HintHUD(root, cfg)
-    ctl = Controller(cfg, watcher, toast, hud, args.duration)
+    def get_screens():
+        return screen_infos(root)
+
+    toasts = ToastGroup(cfg.toast_display, duration, lambda d: Toast(root, d), get_screens, root.winfo_pointerxy)
+    huds = HintGroup(cfg, lambda c, work: HintHUD(root, c, work), get_screens, root.winfo_pointerxy)
+    ctl = Controller(cfg, watcher, toasts, huds, args.duration)
     tray = setup_tray(root)
 
     q = queue.Queue()
@@ -270,9 +282,18 @@ def main():
 
     def poll_config():
         try:
-            ctl.poll_config()
+            try:
+                ctl.poll_config()
+            finally:
+                huds.screens_changed()
         finally:
             root.after(1000, poll_config)
+
+    def poll_pointer():
+        try:
+            huds.poll_pointer()
+        finally:
+            root.after(int(HOVER_POLL * 1000), poll_pointer)
 
     def demo_step(i):
         """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
@@ -293,6 +314,7 @@ def main():
         threading.Thread(target=hid_loop, args=(q,), daemon=True).start()
     root.after(30, poll)
     root.after(1000, poll_config)
+    root.after(int(HOVER_POLL * 1000), poll_pointer)
     try:
         root.mainloop()
     finally:

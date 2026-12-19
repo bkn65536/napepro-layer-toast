@@ -177,6 +177,254 @@ class ParseStyleOptions(unittest.TestCase):
         self.assertEqual(len(cfg.warnings), 3)
 
 
+SCREEN_A = nc.ScreenInfo(frame=(0, 0, 100, 100), work=(0, 0, 100, 90))
+SCREEN_B = nc.ScreenInfo(frame=(100, 0, 100, 100), work=(100, 0, 100, 90))
+
+
+class DisplayConfig(unittest.TestCase):
+    def test_defaults(self):
+        cfg = nc.parse_config({})
+        self.assertEqual(cfg.toast_display, "main")
+        self.assertEqual(cfg.hint_display, "main")
+
+    def test_valid_values(self):
+        for mode in ("main", "pointer", "all"):
+            with self.subTest(toast_display=mode):
+                cfg = nc.parse_config({"toast_display": mode})
+                self.assertEqual(cfg.toast_display, mode)
+                self.assertEqual(cfg.warnings, ())
+        for mode in ("main", "pointer", "follow", "all"):
+            with self.subTest(hint_display=mode):
+                cfg = nc.parse_config({"hint_display": mode})
+                self.assertEqual(cfg.hint_display, mode)
+                self.assertEqual(cfg.warnings, ())
+
+    def test_invalid_values_fall_back(self):
+        # follow はヒント窓だけの値
+        cfg = nc.parse_config({"toast_display": "follow", "hint_display": "left"})
+        self.assertEqual(cfg.toast_display, "main")
+        self.assertEqual(cfg.hint_display, "main")
+        self.assertEqual(len(cfg.warnings), 2)
+
+
+class TargetScreens(unittest.TestCase):
+    def test_main_is_first_screen(self):
+        self.assertEqual(nc.target_screens("main", [SCREEN_A, SCREEN_B], (150, 50)), [SCREEN_A])
+
+    def test_pointer_and_follow_pick_screen_under_pointer(self):
+        for mode in ("pointer", "follow"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (150, 50)), [SCREEN_B])
+                self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (0, 0)), [SCREEN_A])
+
+    def test_pointer_outside_every_screen_gives_nearest(self):
+        # (500, 500) は B（x 100〜200）のほうが近い
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (500, 500)), [SCREEN_B])
+        self.assertEqual(nc.target_screens("follow", [SCREEN_A, SCREEN_B], (-50, 40)), [SCREEN_A])
+
+    def test_pointer_unknown_gives_main(self):
+        self.assertEqual(nc.target_screens("follow", [SCREEN_A, SCREEN_B], None), [SCREEN_A])
+
+    def test_pointer_outside_tie_goes_to_earlier_screen(self):
+        # A と B の境目の真下（どちらからも同じ距離）
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (100, 300)), [SCREEN_A])
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_B, SCREEN_A], (100, 300)), [SCREEN_B])
+
+    def test_pointer_on_top_edge_of_screen_stacked_above_main(self):
+        # 左下原点の座標で、メイン（0,0,3008,1692）の上に画面1（568,1692,1920,1080）がある。
+        # 最上段にポインタを寄せると y が maxY（2772）ちょうどになる
+        main = nc.ScreenInfo(frame=(0, 0, 3008, 1692), work=(0, 0, 3008, 1692))
+        above = nc.ScreenInfo(frame=(568, 1692, 1920, 1080), work=(568, 1692, 1920, 1080))
+        for mode in ("pointer", "follow"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [main, above], (1000, 2772)), [above])
+
+    def test_all(self):
+        self.assertEqual(nc.target_screens("all", [SCREEN_A, SCREEN_B], None), [SCREEN_A, SCREEN_B])
+
+    def test_no_screens(self):
+        for mode in ("main", "pointer", "follow", "all"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [], (0, 0)), [])
+
+
+class FakeHud:
+    """HintGroup のテスト用の窓"""
+
+    def __init__(self, cfg, work):
+        self.cfg = cfg
+        self.work = work
+        self.layer = None
+        self.moves = []
+        self.closed = False
+
+    def apply_config(self, cfg):
+        self.cfg = cfg
+
+    def set_layer(self, layer):
+        self.layer = layer
+
+    def move_to(self, work):
+        self.moves.append(work)
+        self.work = work
+
+    def close(self):
+        self.closed = True
+
+
+class HintGroupTest(unittest.TestCase):
+    def make(self, mode, screens=(SCREEN_A, SCREEN_B), pointer=(50, 50)):
+        self.screens = list(screens)
+        self.pointer = pointer
+        self.made = []
+
+        def make_hud(cfg, work):
+            hud = FakeHud(cfg, work)
+            self.made.append(hud)
+            return hud
+
+        cfg = nc.parse_config({"hint_display": mode})
+        return nc.HintGroup(cfg, make_hud, lambda: self.screens, lambda: self.pointer)
+
+    def open_huds(self):
+        return [hud for hud in self.made if not hud.closed]
+
+    def test_window_count_per_mode(self):
+        for mode, count in (("main", 1), ("pointer", 1), ("follow", 1), ("all", 2)):
+            with self.subTest(mode=mode):
+                self.make(mode)
+                self.assertEqual(len(self.open_huds()), count)
+
+    def test_main_uses_first_screen(self):
+        self.make("main", pointer=(150, 50))
+        self.assertEqual([hud.work for hud in self.open_huds()], [SCREEN_A.work])
+
+    def test_pointer_moves_on_layer_change_only(self):
+        group = self.make("pointer")
+        hud = self.open_huds()[0]
+        self.pointer = (150, 50)
+        group.poll_pointer()
+        self.assertEqual(hud.work, SCREEN_A.work)
+        group.set_layer(1)
+        self.assertEqual(hud.work, SCREEN_B.work)
+        self.assertEqual(hud.layer, 1)
+
+    def test_follow_moves_on_poll(self):
+        group = self.make("follow")
+        hud = self.open_huds()[0]
+        group.poll_pointer()
+        self.assertEqual(hud.moves, [])     # 同じ画面なら動かさない
+        self.pointer = (150, 50)
+        group.poll_pointer()
+        self.assertEqual(hud.moves, [SCREEN_B.work])
+        self.assertEqual(len(self.made), 1)
+
+    def test_all_follows_screen_changes(self):
+        group = self.make("all", screens=(SCREEN_A,))
+        group.set_layer(2)
+        self.screens = [SCREEN_A, SCREEN_B]
+        group.screens_changed()
+        huds = self.open_huds()
+        self.assertEqual([hud.work for hud in huds], [SCREEN_A.work, SCREEN_B.work])
+        self.assertEqual(huds[1].layer, 2)  # 新しい窓にも今のレイヤーが渡る
+        self.screens = [SCREEN_A]
+        group.screens_changed()
+        self.assertEqual([hud.work for hud in self.open_huds()], [SCREEN_A.work])
+        self.assertTrue(huds[1].closed)
+
+    def test_screens_changed_same_list_keeps_pointer_screen(self):
+        group = self.make("pointer")
+        hud = self.open_huds()[0]
+        self.pointer = (150, 50)
+        self.screens = [SCREEN_A, SCREEN_B]     # 中身は同じ並びの別のリスト
+        group.screens_changed()
+        self.assertEqual(hud.moves, [])
+        self.assertEqual(hud.work, SCREEN_A.work)
+        self.assertEqual(len(self.made), 1)
+        self.assertFalse(hud.closed)
+
+    def test_screens_changed_retargets_when_list_changes(self):
+        group = self.make("pointer")
+        hud = self.open_huds()[0]
+        self.pointer = (150, 50)
+        self.screens = [SCREEN_A, SCREEN_B, nc.ScreenInfo(frame=(200, 0, 100, 100), work=(200, 0, 100, 90))]
+        group.screens_changed()
+        self.assertEqual(hud.moves, [SCREEN_B.work])
+        self.assertEqual(len(self.made), 1)
+
+    def test_mode_change_on_reload(self):
+        group = self.make("main")
+        group.set_layer(1)
+        group.apply_config(nc.parse_config({"hint_display": "all"}))
+        huds = self.open_huds()
+        self.assertEqual(len(huds), 2)
+        self.assertTrue(all(hud.layer == 1 for hud in huds))
+        self.assertTrue(all(hud.cfg.hint_display == "all" for hud in huds))
+        group.apply_config(nc.parse_config({"hint_display": "main"}))
+        self.assertEqual(len(self.open_huds()), 1)
+
+
+class FakeToast:
+    """ToastGroup のテスト用の窓"""
+
+    def __init__(self, duration):
+        self.duration = duration
+        self.shown = []
+        self.closed = False
+
+    def show(self, text, work):
+        self.shown.append((text, work))
+
+    def close(self):
+        self.closed = True
+
+
+class ToastGroupTest(unittest.TestCase):
+    def make(self, mode, screens=(SCREEN_A, SCREEN_B), pointer=(150, 50)):
+        self.screens = list(screens)
+        self.pointer = pointer
+        self.made = []
+
+        def make_toast(duration):
+            toast = FakeToast(duration)
+            self.made.append(toast)
+            return toast
+
+        return nc.ToastGroup(mode, 1.0, make_toast, lambda: self.screens, lambda: self.pointer)
+
+    def test_main(self):
+        group = self.make("main")
+        group.show("Layer 1")
+        self.assertEqual([toast.shown for toast in self.made], [[("Layer 1", SCREEN_A.work)]])
+
+    def test_pointer_reuses_one_window(self):
+        group = self.make("pointer")
+        group.show("Layer 1")
+        self.pointer = (50, 50)
+        group.show("Layer 2")
+        self.assertEqual(len(self.made), 1)
+        self.assertEqual(self.made[0].shown, [("Layer 1", SCREEN_B.work), ("Layer 2", SCREEN_A.work)])
+
+    def test_all_and_screen_removed(self):
+        group = self.make("all")
+        group.show("Layer 1")
+        self.assertEqual([toast.shown[-1] for toast in self.made],
+                         [("Layer 1", SCREEN_A.work), ("Layer 1", SCREEN_B.work)])
+        self.screens = [SCREEN_A]
+        group.show("Layer 2")
+        self.assertTrue(self.made[1].closed)
+        self.assertEqual(self.made[0].shown[-1], ("Layer 2", SCREEN_A.work))
+
+    def test_duration_and_mode_updates(self):
+        group = self.make("all")
+        group.show("x")
+        group.duration = 2.5
+        self.assertTrue(all(toast.duration == 2.5 for toast in self.made))
+        group.mode = "main"
+        group.show("y")
+        self.assertEqual(len([toast for toast in self.made if not toast.closed]), 1)
+
+
 class HoverFactor(unittest.TestCase):
     FRAME = (100, 200, 300, 150)    # x, y, 幅, 高さ
 

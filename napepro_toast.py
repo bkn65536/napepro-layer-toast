@@ -37,21 +37,22 @@ import traceback
 
 import objc
 from AppKit import (
-    NSApplication, NSPanel, NSTextField, NSColor, NSFont, NSScreen, NSMenu, NSMenuItem,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSPanel, NSTextField, NSColor,
+    NSFont, NSMenu, NSMenuItem,
     NSStatusBar, NSAnimationContext, NSBackingStoreBuffered, NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel, NSStatusWindowLevel, NSApplicationActivationPolicyAccessory,
     NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
     NSWindowCollectionBehaviorStationary, NSVariableStatusItemLength,
 )
-from Foundation import NSObject, NSTimer, NSMakeRect
+from Foundation import NSMakeRect, NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
 from napepro_common import (
-    GESTURE_LAYER, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, dpi_changed, dpi_text, duration_arg, last_state, load_config, parse_config,
-    pick_raw_device, toast_text,
+    GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
+    ConfigError, ConfigWatcher, DeviceState, HintGroup, ToastGroup, dpi_changed, dpi_text, duration_arg,
+    last_state, load_config, parse_config, pick_raw_device, toast_text,
 )
-from napepro_hud_mac import HintHUD
+from napepro_hud_mac import HintHUD, pointer_location, screen_infos
 
 DEMO_INTERVAL = 2.5     # --demo でレイヤーを切り替える間隔（秒）
 
@@ -149,15 +150,16 @@ class Toast(NSObject):
         cv.addSubview_(self.label)
         return self
 
-    def showText_(self, text):
+    @objc.python_method
+    def show(self, text, work):
         self.label.setStringValue_(text)
         self.label.sizeToFit()
         w = max(160, int(self.label.frame().size.width) + 56)
         h = self.height
         self.label.setFrame_(NSMakeRect(0, (h - self.label.frame().size.height) / 2, w, self.label.frame().size.height))
-        screen = NSScreen.mainScreen().visibleFrame()
-        x = screen.origin.x + (screen.size.width - w) / 2
-        y = screen.origin.y + 90
+        x0, y0, area_w, _ = work
+        x = x0 + (area_w - w) / 2
+        y = y0 + 90
         self.panel.setFrame_display_(NSMakeRect(x, y, w, h), True)
         if self.timer:
             self.timer.invalidate()
@@ -187,8 +189,29 @@ class Toast(NSObject):
         if self.panel.alphaValue() == 0.0:
             self.panel.orderOut_(None)
 
+    @objc.python_method
+    def close(self):
+        """窓を閉じる。動いているタイマーも止める"""
+        if self.timer:
+            self.timer.invalidate()
+            self.timer = None
+        if self.hide_timer:
+            self.hide_timer.invalidate()
+            self.hide_timer = None
+        self.panel.orderOut_(None)
+
+
+class AppActions(NSObject):
+    """メニュー項目と、画面構成の変更通知の受け手"""
+
     def quit_(self, _sender):
         NSApplication.sharedApplication().terminate_(None)
+
+    def screensChanged_(self, _notification):
+        try:
+            self.on_screens_changed()
+        except Exception:
+            traceback.print_exc()
 
 
 # ---------------------------------------------------------------- controller (main thread)
@@ -217,12 +240,12 @@ class Controller:
 
     def on_layer(self, layer):
         if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
-            self.toast.showText_(toast_text(self.cfg, layer))
+            self.toast.show(toast_text(self.cfg, layer))
         self.hud.set_layer(layer)
 
     def on_dpi(self, dpi):
         if self.cfg.show_dpi:
-            self.toast.showText_(dpi_text(dpi))
+            self.toast.show(dpi_text(dpi))
 
     def poll_config(self):
         # 途中で例外が起きても、設定の読み直しを止めない
@@ -242,8 +265,19 @@ class Controller:
             print("+ 設定を読み直しました", flush=True)
             report_warnings(cfg)
             self.cfg = cfg
+            self.toast.mode = cfg.toast_display
             self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
+
+
+def poll_pointer(huds):
+    """follow のとき、ポインタのある画面へヒント窓を移す。例外が起きても止めない"""
+    try:
+        huds.poll_pointer()
+    except Exception:
+        traceback.print_exc()
+    finally:
+        AppHelper.callLater(HOVER_POLL, poll_pointer, huds)
 
 
 # ---------------------------------------------------------------- HID reader thread
@@ -336,24 +370,31 @@ def main():
     lib = None if args.demo else load_hidapi()
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
-    toast = Toast.alloc().initWithDuration_(duration)
-    hud = HintHUD(cfg)
-    ctl = Controller(cfg, watcher, toast, hud, args.duration)
+    toasts = ToastGroup(cfg.toast_display, duration, lambda d: Toast.alloc().initWithDuration_(d),
+                        screen_infos, pointer_location)
+    huds = HintGroup(cfg, HintHUD, screen_infos, pointer_location)
+    ctl = Controller(cfg, watcher, toasts, huds, args.duration)
+
+    actions = AppActions.alloc().init()
+    actions.on_screens_changed = huds.screens_changed
+    NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+        actions, "screensChanged:", NSApplicationDidChangeScreenParametersNotification, None)
 
     # メニューバーに小さな項目（終了用）
     status = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
     status.button().setTitle_("NP")
     menu = NSMenu.alloc().init()
     menu.addItem_(NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Quit Nape Pro Toast", "quit:", "q"))
-    menu.itemAtIndex_(0).setTarget_(toast)
+    menu.itemAtIndex_(0).setTarget_(actions)
     status.setMenu_(menu)
-    toast.status = status  # GC 防止
+    actions.status = status  # GC 防止
 
     if args.demo:
         AppHelper.callLater(0.5, demo_step, ctl, 0)
     else:
         threading.Thread(target=hid_loop, args=(lib, ctl), daemon=True).start()
     AppHelper.callLater(1.0, ctl.poll_config)
+    AppHelper.callLater(HOVER_POLL, poll_pointer, huds)
     app.run()
 
 

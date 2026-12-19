@@ -103,6 +103,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
   "show_gesture_scroll": true,
   "duration": 1.0,
   "show_dpi": true,
+  "toast_display": "main",
   "hints": {
     "0": [["M1", "左クリック"], ["M2", "右クリック"]],
     "1": [["M1", "コピー"], ["M2", "ペースト"]]
@@ -112,6 +113,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
   "hint_blur": true,
   "hint_hover_opacity": 0.15,
   "hint_position": "bottom-right",
+  "hint_display": "main",
   "colors": { "1": "#F2B13E" }
 }
 ```
@@ -122,6 +124,7 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 - `show_gesture_scroll`: ボールスクロール / ジェスチャーの長押し時にもトーストを表示するか
 - `duration`: 表示秒数（`--duration` で上書き可）。上限は 60 秒で、それより大きい値は 60 秒に丸めます
 - `show_dpi`: DPI ボタンで DPI を切り替えたときに「DPI 3」のようなトーストを表示するか。数字は DPI の段階で、実際の DPI 値ではありません
+- `toast_display`: トーストを出す画面。`main`（既定。macOS はメニューバーのある画面、Windows はプライマリモニター） / `pointer`（出すときにポインタがある画面） / `all`（全部の画面）
 
 操作ヒント:
 
@@ -131,9 +134,12 @@ python napepro_toast_win.py --demo    # デバイスなしで見た目だけ確�
 - `hint_blur`: 背景をぼかすか（既定 `true`、macOS のみ有効）
 - `hint_hover_opacity`: ポインタを重ねているあいだの濃さ。通常時に対する割合で、`0`〜`1`（既定 `0.15`）。`0` で完全に消え、`1` で薄くしません
 - `hint_position`: 表示位置。`bottom-right`（既定） / `top-right`
+- `hint_display`: ヒントを出す画面。`main`（既定） / `pointer`（レイヤーを切り替えたとき、または設定を再読み込みしたときにポインタがある画面） / `follow`（ポインタのある画面。ポインタが別の画面へ移ると、ヒントも移る） / `all`（全部の画面に1枚ずつ）
 - `colors`: レイヤー番号 → `#RRGGBB`。レイヤーごとの色。省略すると番号ごとに決まった色が付きます
 
 `layers.json` は起動中も1秒ごとに確認していて、保存すると再起動なしで反映されます。JSON が壊れているあいだは直前の設定のまま動き続けます。書き方の誤った値は既定値に置き換え（`hint_opacity`・`hint_hover_opacity`・`duration` は範囲内に丸め）、コンソールに警告を出します。
+
+Windows 版は高 DPI に対応していないため、`toast_display` / `hint_display` で複数のモニターを使うとき、拡大率がモニターごとに違う環境では位置がずれることがあります。
 
 ## 操作ヒント表示
 
