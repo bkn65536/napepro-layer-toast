@@ -44,6 +44,30 @@ class ParseConfigDefaults(unittest.TestCase):
         self.assertEqual(cfg.duration, 1.0)
         self.assertEqual(len(cfg.warnings), 1)
 
+    def test_infinite_duration_falls_back(self):
+        # JSON の 1e400 は float('inf') になる
+        cfg = nc.parse_config(json.loads('{"duration": 1e400}'))
+        self.assertEqual(cfg.duration, 1.0)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_nan_duration_falls_back(self):
+        cfg = nc.parse_config(json.loads('{"duration": NaN}'))
+        self.assertEqual(cfg.duration, 1.0)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_long_duration_is_clamped(self):
+        cfg = nc.parse_config({"duration": 1e300})
+        self.assertEqual(cfg.duration, nc.MAX_DURATION)
+        self.assertEqual(len(cfg.warnings), 1)
+        cfg = nc.parse_config({"duration": nc.MAX_DURATION})
+        self.assertEqual(cfg.duration, nc.MAX_DURATION)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_show_gesture_scroll_must_be_bool(self):
+        cfg = nc.parse_config({"show_gesture_scroll": "false"})
+        self.assertIs(cfg.show_gesture_scroll, True)
+        self.assertEqual(len(cfg.warnings), 1)
+
     def test_top_level_must_be_object(self):
         with self.assertRaises(nc.ConfigError):
             nc.parse_config([1, 2])
@@ -212,6 +236,32 @@ class LayerReport(unittest.TestCase):
         self.assertIsNone(nc.parse_layer_report(bytes([0xA3, 0x00])))
         self.assertIsNone(nc.parse_layer_report(bytes([0xA3])))
         self.assertIsNone(nc.parse_layer_report(b""))
+
+
+class LastLayer(unittest.TestCase):
+    def test_other_reports_after_layer_report_are_ignored(self):
+        reports = [bytes([0xA3, 0x03]), bytes([0xB1, 0x05])]
+        self.assertEqual(nc.last_layer(reports), 2)
+
+    def test_latest_layer_report_wins(self):
+        reports = [bytes([0xA3, 0x03]), bytes([0xA3, 0x05]), bytes([0xB1, 0x01])]
+        self.assertEqual(nc.last_layer(reports), 4)
+
+    def test_no_layer_report(self):
+        self.assertIsNone(nc.last_layer([bytes([0xB1, 0x05])]))
+        self.assertIsNone(nc.last_layer([]))
+
+
+class DurationArg(unittest.TestCase):
+    def test_valid(self):
+        self.assertEqual(nc.duration_arg("2.5"), 2.5)
+        self.assertEqual(nc.duration_arg(str(nc.MAX_DURATION)), nc.MAX_DURATION)
+
+    def test_invalid(self):
+        import argparse
+        for text in ("inf", "nan", "0", "-1", "1e300", "abc"):
+            with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
+                nc.duration_arg(text)
 
 
 class RawDevice(unittest.TestCase):

@@ -7,7 +7,9 @@ Nape Pro Layer Toast: OS に依存しない共通処理
 """
 from __future__ import annotations
 
+import argparse
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ MIN_OPACITY, MAX_OPACITY = 0.2, 1.0
 DEFAULT_HOVER_OPACITY = 0.15    # ポインタが重なっている間の濃さ（通常時に対する割合）
 HOVER_POLL = 0.1                # ポインタの位置を確かめる間隔（秒）
 DEFAULT_DURATION = 1.0
+MAX_DURATION = 60.0             # トーストの表示秒数の上限
 
 # レイヤー番号の下1桁で決まる既定の色
 PALETTE = (
@@ -145,9 +148,17 @@ def parse_config(raw) -> Config:
     names.setdefault(str(SCROLL_LAYER), "Scroll")
 
     duration = raw.get("duration", DEFAULT_DURATION)
-    if not (_is_number(duration) and duration > 0):
+    if not (_is_number(duration) and math.isfinite(duration) and duration > 0):
         warn("duration は 0 より大きい数値で書いてください")
         duration = DEFAULT_DURATION
+    elif duration > MAX_DURATION:
+        warn(f"duration は {MAX_DURATION:g} 秒までに丸めました")
+        duration = MAX_DURATION
+
+    show_gesture_scroll = raw.get("show_gesture_scroll", True)
+    if not isinstance(show_gesture_scroll, bool):
+        warn("show_gesture_scroll は true か false で書いてください")
+        show_gesture_scroll = True
 
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
@@ -182,7 +193,7 @@ def parse_config(raw) -> Config:
 
     return Config(
         names=names,
-        show_gesture_scroll=bool(raw.get("show_gesture_scroll", True)),
+        show_gesture_scroll=show_gesture_scroll,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -310,6 +321,27 @@ def parse_layer_report(report) -> Optional[int]:
     if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
         return None
     return report[1] - 1
+
+
+def last_layer(reports) -> Optional[int]:
+    """続けて届いたレポートの中で、最後のレイヤー通知のレイヤー番号。レイヤー通知がなければ None"""
+    layer = None
+    for report in reports:
+        parsed = parse_layer_report(report)
+        if parsed is not None:
+            layer = parsed
+    return layer
+
+
+def duration_arg(text) -> float:
+    """--duration の値を検証する（argparse の type に渡す）"""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and 0 < value <= MAX_DURATION):
+        raise argparse.ArgumentTypeError(f"0 より大きく {MAX_DURATION:g} 以下の秒数を指定してください: {text}")
+    return value
 
 
 def hex_to_rgb(color: str):

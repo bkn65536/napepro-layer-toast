@@ -623,9 +623,12 @@ class HintHUD:
         AppHelper.callLater(HOVER_POLL, self._watch_pointer, token)
 
     def _hover_now(self):
+        # 発光などのための透明な余白 (outset) は除き、見えている部分だけで判定する
         frame = self.panel.frame()
-        return hover_factor(self.cfg, (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height),
-                            pointer_location())
+        out = self.style.outset if self.style is not None else 0
+        visible = (frame.origin.x + out, frame.origin.y + out,
+                   frame.size.width - 2 * out, frame.size.height - 2 * out)
+        return hover_factor(self.cfg, visible, pointer_location())
 
     def _fade_to(self, alpha, seconds):
         NSAnimationContext.beginGrouping()
