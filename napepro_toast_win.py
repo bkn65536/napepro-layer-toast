@@ -399,9 +399,11 @@ def main():
 
     def poll_pointer():
         try:
-            huds.poll_pointer()
-            check_front_app(huds, lambda previous: foreground_app(previous, own_pid),
-                            tray.update_menu if tray is not None else None)
+            try:
+                huds.poll_pointer()
+            finally:
+                check_front_app(huds, lambda previous: foreground_app(previous, own_pid),
+                                tray.update_menu if tray is not None else None)
         finally:
             root.after(int(HOVER_POLL * 1000), poll_pointer)
 

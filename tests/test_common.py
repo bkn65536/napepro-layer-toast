@@ -167,6 +167,52 @@ class ParseApps(unittest.TestCase):
             "apps[Finder].hints のキー 'x' はレイヤー番号ではありません",
         ))
 
+    def test_hints_must_be_object(self):
+        cfg = nc.parse_config({"apps": {"Finder": {"hints": []}}})
+        self.assertEqual(cfg.apps, {"finder": {}})
+        self.assertEqual(cfg.warnings, ("apps[Finder].hints はレイヤー番号をキーにしたオブジェクトで書いてください",))
+
+    def test_duplicate_normalized_key_is_skipped(self):
+        cfg = nc.parse_config({"apps": {
+            "Code": {"hints": {"1": [["M1", "a"]]}},
+            "Code.exe": {"hints": {"1": [["M1", "b"]]}},
+        }})
+        self.assertEqual(cfg.apps, {"code": {1: (("M1", "a"),)}})
+        self.assertEqual(cfg.warnings, ("apps[Code.exe] は apps[Code] と同じアプリを指すため読み飛ばします",))
+
+    def test_empty_normalized_key_is_skipped(self):
+        cfg = nc.parse_config({"apps": {".exe": {"hints": {}}, "": {"hints": {}}}})
+        self.assertEqual(cfg.apps, {})
+        self.assertEqual(cfg.warnings, (
+            "apps[.exe] はアプリの識別子になっていません",
+            "apps[] はアプリの識別子になっていません",
+        ))
+
+
+class SameHintDisplay(unittest.TestCase):
+    def cfg(self, hints, **extra):
+        return nc.parse_config({"hints": hints, **extra})
+
+    def test_other_layer_change_is_same(self):
+        a = self.cfg({"0": [["M1", "a"]], "2": [["M1", "x"]]})
+        b = self.cfg({"0": [["M1", "a"]], "2": [["M1", "y"]]})
+        self.assertTrue(nc.same_hint_display(a, b, 0))
+
+    def test_shown_layer_change_differs(self):
+        a = self.cfg({"0": [["M1", "a"]]})
+        b = self.cfg({"0": [["M1", "b"]]})
+        self.assertFalse(nc.same_hint_display(a, b, 0))
+
+    def test_visual_field_change_differs(self):
+        a = self.cfg({"0": [["M1", "a"]]})
+        b = self.cfg({"0": [["M1", "a"]]}, hint_style="cyber")
+        self.assertFalse(nc.same_hint_display(a, b, 0))
+
+    def test_no_layer_only_hints_differ_is_same(self):
+        a = self.cfg({"0": [["M1", "a"]]})
+        b = self.cfg({"0": [["M1", "b"]]})
+        self.assertTrue(nc.same_hint_display(a, b, None))
+
 
 class HintsForApp(unittest.TestCase):
     def setUp(self):

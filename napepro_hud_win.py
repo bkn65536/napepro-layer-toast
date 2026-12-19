@@ -27,7 +27,7 @@ import traceback
 import unicodedata
 from tkinter import font as tkfont
 
-from napepro_common import HOVER_POLL, FrontApp, ScreenInfo, hex_to_rgb, hint_view, hover_factor
+from napepro_common import HOVER_POLL, FrontApp, ScreenInfo, hex_to_rgb, hint_view, hover_factor, same_hint_display
 
 CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
 PAPER = "#F4F2EC"
@@ -59,7 +59,7 @@ def work_area(root):
         import ctypes
         from ctypes import wintypes
         rect = wintypes.RECT()
-        if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+        if ctypes.WinDLL("user32").SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
             return rect.left, rect.top, rect.right, rect.bottom
     except Exception:
         pass
@@ -159,7 +159,7 @@ def _foreground_api():
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32")
         user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -243,8 +243,10 @@ class HintHUD:
     # ---- 公開
 
     def apply_config(self, cfg):
+        old = self.cfg
         self.cfg = cfg
-        self._refresh()
+        if not same_hint_display(old, cfg, self.layer):
+            self._refresh()
 
     def set_layer(self, layer):
         self.layer = layer

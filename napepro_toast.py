@@ -309,6 +309,9 @@ class AppActions(NSObject):
         """メニューを開く直前に、チェックと前面のアプリの表示をいまの状態に合わせる"""
         try:
             update_menu_states(self.menu_entries, self.ctl.cfg)
+        except Exception:
+            traceback.print_exc()
+        try:
             update_app_item(self.app_item, self.huds.app)
         except Exception:
             traceback.print_exc()

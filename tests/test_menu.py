@@ -218,6 +218,10 @@ class MacFrontApp(unittest.TestCase):
         self.activate(FakeRunningApp(None, "MyTool"))
         self.assertEqual(self.huds.apps, [nc.FrontApp(ids=("MyTool",), name="MyTool", ident="MyTool")])
 
+    def test_app_without_bundle_id_and_name(self):
+        self.activate(FakeRunningApp(None, None))
+        self.assertEqual(self.huds.apps, [None])
+
 
 @unittest.skipIf(toast_mac is None, "PyObjC がない")
 class MacSetValue(ConfigFileCase):

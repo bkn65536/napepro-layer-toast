@@ -180,14 +180,23 @@ def _parse_apps(raw, warn):
         warn("apps はアプリの識別子をキーにしたオブジェクトで書いてください")
         return {}
     apps = {}
+    first_names = {}
     for name, value in raw.items():
         if not isinstance(value, dict):
             warn(f'apps[{name}] は {{"hints": {{...}}}} の形で書いてください')
             continue
+        app_key = _app_key(name)
+        if not app_key:
+            warn(f"apps[{name}] はアプリの識別子になっていません")
+            continue
+        if app_key in apps:
+            warn(f"apps[{name}] は apps[{first_names[app_key]}] と同じアプリを指すため読み飛ばします")
+            continue
         for key in value:
             if key != "hints":
                 warn(f"apps[{name}] のキー {key!r} は使えません（hints だけ書けます）")
-        apps[_app_key(name)] = _parse_hints(value.get("hints", {}), warn,
+        first_names[app_key] = name
+        apps[app_key] = _parse_hints(value.get("hints", {}), warn,
                                             label=f"apps[{name}].hints", allow_empty=True)
     return apps
 
@@ -513,6 +522,12 @@ def hint_view(cfg: Config, layer) -> Optional[HintView]:
         color=layer_color(cfg, layer),
         rows=rows,
     )
+
+
+def same_hint_display(old: Config, new: Config, layer) -> bool:
+    """設定が変わっても、そのレイヤーのヒント表示と他の設定が同じなら True（描き直し不要）"""
+    return (hint_view(old, layer) == hint_view(new, layer)
+            and replace(old, hints={}) == replace(new, hints={}))
 
 
 def _contains(rect, point) -> bool:
