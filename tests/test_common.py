@@ -217,9 +217,27 @@ class TargetScreens(unittest.TestCase):
                 self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (150, 50)), [SCREEN_B])
                 self.assertEqual(nc.target_screens(mode, [SCREEN_A, SCREEN_B], (0, 0)), [SCREEN_A])
 
-    def test_pointer_outside_every_screen_gives_main(self):
-        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (500, 500)), [SCREEN_A])
+    def test_pointer_outside_every_screen_gives_nearest(self):
+        # (500, 500) は B（x 100〜200）のほうが近い
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (500, 500)), [SCREEN_B])
+        self.assertEqual(nc.target_screens("follow", [SCREEN_A, SCREEN_B], (-50, 40)), [SCREEN_A])
+
+    def test_pointer_unknown_gives_main(self):
         self.assertEqual(nc.target_screens("follow", [SCREEN_A, SCREEN_B], None), [SCREEN_A])
+
+    def test_pointer_outside_tie_goes_to_earlier_screen(self):
+        # A と B の境目の真下（どちらからも同じ距離）
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_A, SCREEN_B], (100, 300)), [SCREEN_A])
+        self.assertEqual(nc.target_screens("pointer", [SCREEN_B, SCREEN_A], (100, 300)), [SCREEN_B])
+
+    def test_pointer_on_top_edge_of_screen_stacked_above_main(self):
+        # 左下原点の座標で、メイン（0,0,3008,1692）の上に画面1（568,1692,1920,1080）がある。
+        # 最上段にポインタを寄せると y が maxY（2772）ちょうどになる
+        main = nc.ScreenInfo(frame=(0, 0, 3008, 1692), work=(0, 0, 3008, 1692))
+        above = nc.ScreenInfo(frame=(568, 1692, 1920, 1080), work=(568, 1692, 1920, 1080))
+        for mode in ("pointer", "follow"):
+            with self.subTest(mode=mode):
+                self.assertEqual(nc.target_screens(mode, [main, above], (1000, 2772)), [above])
 
     def test_all(self):
         self.assertEqual(nc.target_screens("all", [SCREEN_A, SCREEN_B], None), [SCREEN_A, SCREEN_B])

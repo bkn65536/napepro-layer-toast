@@ -323,12 +323,21 @@ class ScreenInfo:
     work: tuple     # 作業領域（メニューバー・Dock・タスクバーを除く）
 
 
+def _distance_sq(rect, point) -> float:
+    """点から矩形 (x, y, 幅, 高さ) までの距離の2乗（矩形の中なら 0）"""
+    x, y, w, h = rect
+    dx = max(x - point[0], 0, point[0] - (x + w))
+    dy = max(y - point[1], 0, point[1] - (y + h))
+    return dx * dx + dy * dy
+
+
 def target_screens(mode, screens, pointer) -> list:
     """表示モードに合わせて、窓を出す画面（ScreenInfo）の並びを返す
 
     screens は先頭をメインの画面とする。pointer はポインタ位置 (x, y)。分からなければ None。
       main            → メインの画面
-      pointer, follow → ポインタのある画面。どの画面にも入っていなければメインの画面
+      pointer, follow → ポインタのある画面。どの画面にも入っていなければ、ポインタに最も近い画面
+                        （距離が同じならメインに近い側、ポインタが分からなければメインの画面）
       all             → 全部の画面
     """
     if not screens:
@@ -339,6 +348,8 @@ def target_screens(mode, screens, pointer) -> list:
         for screen in screens:
             if _contains(screen.frame, pointer):
                 return [screen]
+        # 画面の上端・右端ちょうど（半開区間の外）などでは、どの画面にも入らない。最も近い画面を選ぶ
+        return [min(screens, key=lambda screen: _distance_sq(screen.frame, pointer))]
     return [screens[0]]
 
 
