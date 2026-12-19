@@ -1,0 +1,111 @@
+"""hid_loop の単体テスト。偽の hidapi を渡し、レポートから正しく通知が出るかを確かめる。
+
+    python3 -m unittest discover -s tests -v
+
+macOS 版のテストは PyObjC がない環境では飛ばす。
+"""
+import os
+import queue
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    import napepro_toast as toast_mac  # noqa: E402
+except ImportError:
+    toast_mac = None
+import napepro_toast_win as toast_win  # noqa: E402
+
+# レイヤー 2 の直後に a7（レイヤー以外の通知）、続いて同じレイヤー 2、最後にレイヤー 0。
+# 空のレポートは「続けて届いたレポートの区切り」を表す
+READS = [
+    [0xA3, 0x03, 0x02, 0x02, 0x5A], [0xA7, 0x30, 0x5C], [],
+    [0xA3, 0x03, 0x02, 0x02, 0x5A], [],
+    [0xA3, 0x01, 0x02, 0x02, 0x5A], [],
+]
+
+
+class StopLoop(Exception):
+    """偽のレポートを読み切ったら hid_loop を抜ける"""
+
+
+class FakeWinDevice:
+    def __init__(self):
+        self.reads = [list(r) for r in READS]
+
+    def open_path(self, path):
+        pass
+
+    def read(self, size, timeout_ms):
+        if not self.reads:
+            raise StopLoop
+        return self.reads.pop(0)
+
+    def close(self):
+        pass
+
+
+class FakeWinHid:
+    @staticmethod
+    def device():
+        return FakeWinDevice()
+
+
+class WinHidLoop(unittest.TestCase):
+    def setUp(self):
+        self._saved = (toast_win.hid, toast_win.find_raw_device)
+        toast_win.hid = FakeWinHid
+        toast_win.find_raw_device = lambda: ("Fake", b"path")
+
+    def tearDown(self):
+        toast_win.hid, toast_win.find_raw_device = self._saved
+
+    def test_layer_changes_are_queued(self):
+        q = queue.Queue()
+        with self.assertRaises(StopLoop):
+            toast_win.hid_loop(q)
+        items = []
+        while not q.empty():
+            items.append(q.get())
+        self.assertEqual(items, [("connect", None), ("layer", 2), ("layer", 0)])
+
+
+class FakeMacLib:
+    def __init__(self):
+        self.reads = [bytes(r) for r in READS]
+
+    def hid_open_path(self, path):
+        return 1
+
+    def hid_read_timeout(self, dev, buf, size, timeout):
+        if not self.reads:
+            raise StopLoop
+        data = self.reads.pop(0)
+        buf.raw = data.ljust(size, b"\0")
+        return len(data)
+
+
+@unittest.skipIf(toast_mac is None, "PyObjC がないので macOS 版は確かめない")
+class MacHidLoop(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self._saved = (toast_mac.find_raw_device, toast_mac.AppHelper.callAfter)
+        toast_mac.find_raw_device = lambda lib: ("Fake", b"path")
+        toast_mac.AppHelper.callAfter = lambda fn, *a: self.calls.append((fn.__name__, a))
+
+    def tearDown(self):
+        toast_mac.find_raw_device, toast_mac.AppHelper.callAfter = self._saved
+
+    def test_layer_changes_are_dispatched(self):
+        class Ctl:
+            def on_connect(self): pass
+            def on_layer(self, layer): pass
+
+        with self.assertRaises(StopLoop):
+            toast_mac.hid_loop(FakeMacLib(), Ctl())
+        self.assertEqual(self.calls, [("on_connect", ()), ("on_layer", (2,)), ("on_layer", (0,))])
+
+
+if __name__ == "__main__":
+    unittest.main()

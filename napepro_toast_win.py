@@ -82,7 +82,7 @@ def hid_loop(q):
             continue
         log("connected:", product)
         q.put(("connect", None))
-        last_layer = None
+        prev_layer = None
         try:
             while True:
                 report = dev.read(64, timeout_ms=500)
@@ -98,9 +98,9 @@ def hid_loop(q):
                 for r in reports:
                     log("report:", " ".join(f"{b:02x}" for b in r[:8]))
                 layer = last_layer(reports)
-                if layer is None or layer == last_layer:
+                if layer is None or layer == prev_layer:
                     continue
-                last_layer = layer
+                prev_layer = layer
                 q.put(("layer", layer))
         except OSError as e:
             log("disconnected:", e)

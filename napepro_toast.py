@@ -263,7 +263,7 @@ def hid_loop(lib, ctl):
             continue
         print(f"+ 接続しました: {product}", flush=True)
         AppHelper.callAfter(ctl.on_connect)
-        last_layer = None
+        prev_layer = None
         while True:
             n = lib.hid_read_timeout(dev, buf, len(buf), 500)
             if n < 0:
@@ -279,9 +279,9 @@ def hid_loop(lib, ctl):
                     break
                 reports.append(buf.raw[:m])
             layer = last_layer(reports)
-            if layer is None or layer == last_layer:
+            if layer is None or layer == prev_layer:
                 continue
-            last_layer = layer
+            prev_layer = layer
             AppHelper.callAfter(ctl.on_layer, layer)
         lib.hid_close(dev)
         AppHelper.callAfter(ctl.on_disconnect)
