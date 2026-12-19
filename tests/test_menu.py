@@ -25,16 +25,18 @@ except ImportError:
 import queue  # noqa: E402
 
 import napepro_toast_win as toast_win  # noqa: E402
+import napepro_hud_win as hud_win  # noqa: E402
 
 
 class FakeTrayItem:
     """pystray.MenuItem の代わり。受け取った引数を覚える"""
 
-    def __init__(self, text, action, checked=None, radio=False):
+    def __init__(self, text, action, checked=None, radio=False, enabled=True):
         self.text = text
         self.action = action
         self.checked = checked
         self.radio = radio
+        self.enabled = enabled
 
 
 class FakeTrayMenu:
@@ -280,6 +282,95 @@ class WinTray(unittest.TestCase):
         item = self.top("ヒントを表示")
         self.cfg = nc.parse_config({})      # 設定を読み直した後の状態
         self.assertTrue(item.checked(item))
+
+
+CODE = nc.FrontApp(ids=("Code.exe",), name="Code.exe", ident="Code.exe")
+
+
+class WinForeground(unittest.TestCase):
+    def test_no_window(self):
+        self.assertTrue(hud_win.ignore_foreground(None, 0, 100))
+
+    def test_own_process(self):
+        self.assertTrue(hud_win.ignore_foreground("TkTopLevel", 100, 100))
+
+    def test_taskbar_and_tray(self):
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+                    "TopLevelWindowForOverflowXamlIsland"):
+            with self.subTest(cls=cls):
+                self.assertTrue(hud_win.ignore_foreground(cls, 200, 100))
+
+    def test_normal_window(self):
+        self.assertFalse(hud_win.ignore_foreground("Chrome_WidgetWin_1", 200, 100))
+
+
+class WinAppItem(unittest.TestCase):
+    def setUp(self):
+        self.q = queue.Queue()
+        self.app = None
+        self.items = toast_win.app_items(FAKE_PYSTRAY, self.q, lambda: self.app)
+
+    def test_text_follows_front_app(self):
+        self.assertEqual(len(self.items), 2)
+        self.assertIs(self.items[1], FakeTrayMenu.SEPARATOR)
+        item = self.items[0]
+        self.assertEqual(item.text(item), "前面のアプリ: 不明")
+        self.app = CODE
+        self.assertEqual(item.text(item), "前面のアプリ: Code.exe")
+
+    def test_enabled_follows_front_app(self):
+        item = self.items[0]
+        self.assertFalse(item.enabled(item))
+        self.app = CODE
+        self.assertTrue(item.enabled(item))
+
+    def test_select_puts_copy_app(self):
+        self.items[0].action()
+        self.assertEqual(self.q.get_nowait(), ("copy_app", None))
+
+
+class WinCheckFrontApp(unittest.TestCase):
+    def test_change_reaches_huds_and_tray(self):
+        huds = FakeAppHuds()
+        changed = []
+        toast_win.check_front_app(huds, lambda previous: CODE, lambda: changed.append(True))
+        self.assertEqual(huds.apps, [CODE])
+        self.assertEqual(changed, [True])
+        seen = []
+
+        def read_app(previous):
+            seen.append(previous)
+            return CODE
+
+        toast_win.check_front_app(huds, read_app, lambda: changed.append(True))
+        self.assertEqual(seen, [CODE])          # 直前のアプリを渡す（無視する窓のときに保つため）
+        self.assertEqual(huds.apps, [CODE])     # 同じアプリなら何もしない
+        self.assertEqual(changed, [True])
+
+    def test_unknown_to_unknown_does_nothing(self):
+        huds = FakeAppHuds()
+        changed = []
+        toast_win.check_front_app(huds, lambda previous: None, lambda: changed.append(True))
+        self.assertEqual(huds.apps, [])
+        self.assertEqual(changed, [])
+
+
+class WinCopyApp(unittest.TestCase):
+    def make(self, app):
+        huds = FakeAppHuds()
+        huds.app = app
+        ctl = toast_win.Controller(nc.parse_config({}), None, None, huds, None)
+        self.copied = []
+        ctl.copy_text = self.copied.append
+        return ctl
+
+    def test_copy_app_copies_ident(self):
+        self.make(CODE).handle("copy_app", None)
+        self.assertEqual(self.copied, ["Code.exe"])
+
+    def test_copy_app_without_app_does_nothing(self):
+        self.make(None).handle("copy_app", None)
+        self.assertEqual(self.copied, [])
 
 
 class WinSetValue(ConfigFileCase):

@@ -27,7 +27,7 @@ import traceback
 import unicodedata
 from tkinter import font as tkfont
 
-from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor
+from napepro_common import HOVER_POLL, FrontApp, ScreenInfo, hex_to_rgb, hint_view, hover_factor
 
 CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
 PAPER = "#F4F2EC"
@@ -135,6 +135,88 @@ def screen_infos(root):
     left, top, right, bottom = work_area(root)
     return [ScreenInfo(frame=(0, 0, root.winfo_screenwidth(), root.winfo_screenheight()),
                        work=(left, top, right - left, bottom - top))]
+
+
+# 前面にあっても、前のアプリを保つ窓のクラス（タスクバー・トレイ。トレイのメニューを開くと前面が移るため）
+IGNORED_FOREGROUND_CLASSES = frozenset({
+    "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+})
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+_FOREGROUND_API = None
+_FOREGROUND_API_FAILED = False
+
+
+def ignore_foreground(class_name, pid, own_pid):
+    """前面の窓を無視して直前のアプリを保つか。class_name が None なら前面の窓がない"""
+    return class_name is None or pid == own_pid or class_name in IGNORED_FOREGROUND_CLASSES
+
+
+def _foreground_api():
+    """前面のアプリを調べる Win32 API。型は初回だけ設定する"""
+    global _FOREGROUND_API
+    if _FOREGROUND_API is None:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        _FOREGROUND_API = (ctypes, wintypes, user32, kernel32)
+    return _FOREGROUND_API
+
+
+def _exe_name(ctypes, wintypes, kernel32, pid):
+    """プロセスの実行ファイル名。取れなければ None（管理者権限で動くアプリなど）"""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(1024)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return None
+    finally:
+        kernel32.CloseHandle(handle)
+    return path.value.rsplit("\\", 1)[-1] or None
+
+
+def foreground_app(previous, own_pid):
+    """前面のアプリ（FrontApp）を返す。無視する窓のときは previous、名前が取れなければ None"""
+    global _FOREGROUND_API_FAILED
+    if _FOREGROUND_API_FAILED:
+        return None
+    try:
+        ctypes, wintypes, user32, kernel32 = _foreground_api()
+        hwnd = user32.GetForegroundWindow()
+        class_name, pid = None, 0       # 前面の窓がなければ None のまま
+        if hwnd:
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, buf, 256)
+            class_name = buf.value
+            pid_value = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_value))
+            pid = pid_value.value
+        if ignore_foreground(class_name, pid, own_pid):
+            return previous
+        exe = _exe_name(ctypes, wintypes, kernel32, pid)
+        return FrontApp(ids=(exe,), name=exe, ident=exe) if exe else None
+    except Exception:
+        _FOREGROUND_API_FAILED = True
+        print("! 前面のアプリを調べられないため、アプリ用のヒントは使いません:", file=sys.stderr, flush=True)
+        traceback.print_exc()
+        return None
 
 
 class HintHUD:
