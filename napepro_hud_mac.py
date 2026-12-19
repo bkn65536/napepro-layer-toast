@@ -559,6 +559,9 @@ class HintHUD:
         self._token += 1
         self._watch_token += 1
         self.panel.orderOut_(None)
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            canvas.painter = None   # self._paint との循環参照を切る
 
     def render_png(self, path, backdrop=None):
         """確認用: いまの内容を PNG に書き出す。backdrop は背景色 (#RRGGBB)"""

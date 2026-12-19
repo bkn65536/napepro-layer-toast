@@ -21,7 +21,9 @@ tkinter の Canvas で描くため、macOS 版より簡素になる:
 """
 from __future__ import annotations
 
+import sys
 import tkinter as tk
+import traceback
 import unicodedata
 from tkinter import font as tkfont
 
@@ -69,12 +71,18 @@ def _rect(r):
     return (r.left, r.top, r.right - r.left, r.bottom - r.top)
 
 
-def screen_infos(root):
-    """モニターの一覧（ScreenInfo の並び）。プライマリモニターを先頭にする
+_MONITOR_API = None         # モニター列挙に使う ctypes の部品。最初の呼び出しで一度だけ作る
+_MONITOR_API_FAILED = False # 作れなかった（警告は一度だけ出す）
 
-    取れなければ、従来どおり作業領域と画面サイズから1画面ぶんを作る。
+
+def _monitor_api():
+    """MONITORINFO・コールバックの型・user32 を (MONITORINFO, enum_proc, user32) で返す。一度だけ作る
+
+    呼ぶたびに Structure を作ると ctypes が型を持ち続けて増えるため、ここで一度だけ作る。
+    macOS など Windows 以外では ctypes.windll がなく、作れずに例外になる。
     """
-    try:
+    global _MONITOR_API
+    if _MONITOR_API is None:
         import ctypes
         from ctypes import wintypes
 
@@ -91,6 +99,20 @@ def screen_infos(root):
         user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT),
                                                enum_proc, wintypes.LPARAM]
         user32.EnumDisplayMonitors.restype = wintypes.BOOL
+        _MONITOR_API = (MONITORINFO, enum_proc, user32)
+    return _MONITOR_API
+
+
+def screen_infos(root):
+    """モニターの一覧（ScreenInfo の並び）。プライマリモニターを先頭にする
+
+    取れなければ、従来どおり作業領域と画面サイズから1画面ぶんを作る。
+    """
+    global _MONITOR_API_FAILED
+    try:
+        import ctypes
+
+        MONITORINFO, enum_proc, user32 = _monitor_api()
         found = []
 
         def on_monitor(hmonitor, _hdc, _rect_ptr, _data):
@@ -106,7 +128,10 @@ def screen_infos(root):
             found.sort(key=lambda item: not item[0])    # プライマリを先頭に（ほかは列挙順のまま）
             return [screen for _, screen in found]
     except Exception:
-        pass
+        if not _MONITOR_API_FAILED:
+            _MONITOR_API_FAILED = True
+            print("! モニターの一覧を取れないため、1画面として扱います:", file=sys.stderr, flush=True)
+            traceback.print_exc()
     left, top, right, bottom = work_area(root)
     return [ScreenInfo(frame=(0, 0, root.winfo_screenwidth(), root.winfo_screenheight()),
                        work=(left, top, right - left, bottom - top))]

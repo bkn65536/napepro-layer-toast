@@ -282,8 +282,10 @@ def main():
 
     def poll_config():
         try:
-            ctl.poll_config()
-            huds.screens_changed()
+            try:
+                ctl.poll_config()
+            finally:
+                huds.screens_changed()
         finally:
             root.after(1000, poll_config)
 
