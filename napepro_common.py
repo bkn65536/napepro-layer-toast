@@ -55,6 +55,7 @@ class ConfigError(Exception):
 class Config:
     names: dict = field(default_factory=dict)       # "1" -> "Nav"
     show_gesture_scroll: bool = True
+    show_dpi: bool = True
     duration: float = DEFAULT_DURATION
     hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
     hint_style: str = DEFAULT_STYLE
@@ -160,6 +161,11 @@ def parse_config(raw) -> Config:
         warn("show_gesture_scroll は true か false で書いてください")
         show_gesture_scroll = True
 
+    show_dpi = raw.get("show_dpi", True)
+    if not isinstance(show_dpi, bool):
+        warn("show_dpi は true か false で書いてください")
+        show_dpi = True
+
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
         warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
@@ -194,6 +200,7 @@ def parse_config(raw) -> Config:
     return Config(
         names=names,
         show_gesture_scroll=show_gesture_scroll,
+        show_dpi=show_dpi,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -331,6 +338,50 @@ def last_layer(reports) -> Optional[int]:
         if parsed is not None:
             layer = parsed
     return layer
+
+
+@dataclass(frozen=True)
+class DeviceState:
+    """a3 レポートから読み取れるデバイスの状態"""
+    layer: int              # 0 始まりのレイヤー番号
+    dpi: Optional[int]      # 0 始まりの DPI の段階。レポートが短くて分からなければ None
+
+
+def parse_state_report(report) -> Optional[DeviceState]:
+    """Raw HID レポートからデバイスの状態を取り出す。a3 レポートでなければ None
+
+    a3 <layer+1> 02 <DPI の段階> ... の形。2バイト目が 1 始まりのレイヤー番号、
+    4バイト目が 0 始まりの DPI の段階（2026-12-19 の実測）。DPI の段階はレイヤーごとに別の値を持つ。
+    """
+    if len(report) < 2 or report[0] != MSG_LAYER or report[1] == 0:
+        return None
+    dpi = report[3] if len(report) >= 4 else None
+    return DeviceState(layer=report[1] - 1, dpi=dpi)
+
+
+def last_state(reports) -> Optional[DeviceState]:
+    """続けて届いたレポートの中で、最後の a3 レポートの状態。a3 レポートがなければ None"""
+    state = None
+    for report in reports:
+        parsed = parse_state_report(report)
+        if parsed is not None:
+            state = parsed
+    return state
+
+
+def dpi_changed(prev: Optional[DeviceState], cur: DeviceState) -> bool:
+    """同じレイヤーのまま DPI の段階だけが変わったか
+
+    レイヤーごとに DPI の値が違うので、レイヤーが変わったときは偽。直前の状態や DPI が分からないときも偽。
+    """
+    if prev is None or prev.layer != cur.layer:
+        return False
+    return prev.dpi is not None and cur.dpi is not None and prev.dpi != cur.dpi
+
+
+def dpi_text(dpi: int) -> str:
+    """DPI 切替トーストの文字列。段階は 0 始まりなので 1 を足して見せる"""
+    return f"DPI {dpi + 1}"
 
 
 def duration_arg(text) -> float:

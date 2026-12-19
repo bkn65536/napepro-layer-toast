@@ -68,6 +68,17 @@ class ParseConfigDefaults(unittest.TestCase):
         self.assertIs(cfg.show_gesture_scroll, True)
         self.assertEqual(len(cfg.warnings), 1)
 
+    def test_show_dpi(self):
+        self.assertIs(nc.parse_config({}).show_dpi, True)
+        cfg = nc.parse_config({"show_dpi": False})
+        self.assertIs(cfg.show_dpi, False)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_show_dpi_must_be_bool(self):
+        cfg = nc.parse_config({"show_dpi": "no"})
+        self.assertIs(cfg.show_dpi, True)
+        self.assertEqual(len(cfg.warnings), 1)
+
     def test_top_level_must_be_object(self):
         with self.assertRaises(nc.ConfigError):
             nc.parse_config([1, 2])
@@ -250,6 +261,62 @@ class LastLayer(unittest.TestCase):
     def test_no_layer_report(self):
         self.assertIsNone(nc.last_layer([bytes([0xB1, 0x05])]))
         self.assertIsNone(nc.last_layer([]))
+
+
+class StateReport(unittest.TestCase):
+    def test_layer_and_dpi(self):
+        self.assertEqual(nc.parse_state_report(bytes([0xA3, 0x03, 0x02, 0x04, 0x5A])),
+                         nc.DeviceState(layer=2, dpi=4))
+
+    def test_short_report_has_no_dpi(self):
+        self.assertEqual(nc.parse_state_report([0xA3, 0x01]), nc.DeviceState(layer=0, dpi=None))
+        self.assertEqual(nc.parse_state_report([0xA3, 0x01, 0x02]), nc.DeviceState(layer=0, dpi=None))
+
+    def test_not_a_layer_report(self):
+        for report in (bytes([0xA4, 0x03, 0x02, 0x02]), bytes([0xA3, 0x00, 0x02, 0x02]), bytes([0xA3]), b""):
+            with self.subTest(report=report):
+                self.assertIsNone(nc.parse_state_report(report))
+
+
+class LastState(unittest.TestCase):
+    def test_other_reports_are_ignored(self):
+        reports = [bytes([0xA3, 0x03, 0x02, 0x02]), bytes([0xA7, 0x30, 0x5C])]
+        self.assertEqual(nc.last_state(reports), nc.DeviceState(layer=2, dpi=2))
+
+    def test_latest_layer_report_wins(self):
+        reports = [bytes([0xA3, 0x03, 0x02, 0x02]), bytes([0xA3, 0x03, 0x02, 0x03]), bytes([0xA7, 0x30, 0x5C])]
+        self.assertEqual(nc.last_state(reports), nc.DeviceState(layer=2, dpi=3))
+
+    def test_no_layer_report(self):
+        self.assertIsNone(nc.last_state([bytes([0xA7, 0x30, 0x5C])]))
+        self.assertIsNone(nc.last_state([]))
+
+
+class DpiChanged(unittest.TestCase):
+    S = nc.DeviceState
+
+    def test_same_layer_new_dpi(self):
+        self.assertTrue(nc.dpi_changed(self.S(2, 2), self.S(2, 3)))
+
+    def test_same_layer_same_dpi(self):
+        self.assertFalse(nc.dpi_changed(self.S(2, 2), self.S(2, 2)))
+
+    def test_layer_changed(self):
+        # レイヤーごとに DPI の値が違うので、レイヤーが変わったときは DPI の変化として扱わない
+        self.assertFalse(nc.dpi_changed(self.S(2, 0), self.S(0, 2)))
+
+    def test_first_report(self):
+        self.assertFalse(nc.dpi_changed(None, self.S(2, 3)))
+
+    def test_unknown_dpi(self):
+        self.assertFalse(nc.dpi_changed(self.S(2, None), self.S(2, 3)))
+        self.assertFalse(nc.dpi_changed(self.S(2, 3), self.S(2, None)))
+
+
+class DpiText(unittest.TestCase):
+    def test_dpi_text(self):
+        self.assertEqual(nc.dpi_text(0), "DPI 1")
+        self.assertEqual(nc.dpi_text(3), "DPI 4")
 
 
 class DurationArg(unittest.TestCase):
