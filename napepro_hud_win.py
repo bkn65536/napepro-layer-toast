@@ -4,7 +4,9 @@ Nape Pro Layer Toast: Windows のヒント窓（簡易描画）
 今いるレイヤーのボタン割り当てを、画面右端に表示し続ける。
 見た目は layers.json の hint_style で選ぶ（tactical / sumi / cyber / plain）。
 
-    hud = HintHUD(root, cfg)
+    hud = HintHUD(root, cfg, work)  # work は窓を置く作業領域 (x, y, 幅, 高さ)。左上原点の画面座標
+    hud.move_to(work)       # 別の作業領域へ移す
+    hud.close()             # 窓を閉じる
     hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
     hud.set_layer(None)     # 消す
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
@@ -23,7 +25,7 @@ import tkinter as tk
 import unicodedata
 from tkinter import font as tkfont
 
-from napepro_common import HOVER_POLL, hex_to_rgb, hint_view, hover_factor
+from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor
 
 CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
 PAPER = "#F4F2EC"
@@ -39,6 +41,7 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 SPI_GETWORKAREA = 0x0030
+MONITORINFOF_PRIMARY = 0x00000001
 HOVER_POLL_MS = int(HOVER_POLL * 1000)
 
 
@@ -61,10 +64,54 @@ def work_area(root):
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight() - 48
 
 
+def _rect(r):
+    """RECT (left, top, right, bottom) を (x, y, 幅, 高さ) にする"""
+    return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+
+
+def screen_infos(root):
+    """モニターの一覧（ScreenInfo の並び）。プライマリモニターを先頭にする
+
+    取れなければ、従来どおり作業領域と画面サイズから1画面ぶんを作る。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE,
+                                       ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+        found = []
+
+        def on_monitor(hmonitor, _hdc, _rect_ptr, _data):
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+                primary = bool(info.dwFlags & MONITORINFOF_PRIMARY)
+                found.append((primary, ScreenInfo(frame=_rect(info.rcMonitor), work=_rect(info.rcWork))))
+            return True
+
+        user32.EnumDisplayMonitors(None, None, enum_proc(on_monitor), 0)
+        if found:
+            found.sort(key=lambda item: not item[0])    # プライマリを先頭に（ほかは列挙順のまま）
+            return [screen for _, screen in found]
+    except Exception:
+        pass
+    left, top, right, bottom = work_area(root)
+    return [ScreenInfo(frame=(0, 0, root.winfo_screenwidth(), root.winfo_screenheight()),
+                       work=(left, top, right - left, bottom - top))]
+
+
 class HintHUD:
-    def __init__(self, root, cfg):
+    def __init__(self, root, cfg, work):
         self.root = root
         self.cfg = cfg
+        self.work = work            # 窓を置く作業領域 (x, y, 幅, 高さ)。左上原点の画面座標
+        self._margins = (0, 0)      # 作業領域の端からの余白 (横, 縦)。描画のたびに決まる
         self.layer = None
         self._fonts = {}
         self._frame = None          # 表示中の窓の (x, y, 幅, 高さ)。消えている間は None
@@ -90,6 +137,18 @@ class HintHUD:
         self.layer = layer
         self._refresh()
 
+    def move_to(self, work):
+        """別の作業領域へ窓を移す"""
+        self.work = work
+        if self._frame is not None:
+            _, _, w, h = self._frame
+            self._place(w, h)
+
+    def close(self):
+        """窓を閉じる。ポインタの監視は _frame が None になったことで止まる"""
+        self._frame = None
+        self.win.destroy()
+
     # ---- 内部
 
     def _refresh(self):
@@ -101,12 +160,9 @@ class HintHUD:
         self.canvas.delete("all")
         w, h, margin_x, margin_y = self._painters[self.cfg.hint_style](view)
         w, h = int(round(w)), int(round(h))
-        left, top, right, bottom = work_area(self.root)
-        x = right - margin_x - w
-        y = top + margin_y if self.cfg.hint_position == "top-right" else bottom - margin_y - h
+        self._margins = (margin_x, margin_y)
         self.canvas.config(width=w, height=h)
-        self.win.geometry(f"{w}x{h}+{x}+{y}")
-        self._frame = (x, y, w, h)
+        self._place(w, h)
         self._alpha = self._alpha_now()
         self._set_attribute("-alpha", self._alpha)
         self.win.deiconify()
@@ -115,6 +171,18 @@ class HintHUD:
         if not self._watching:
             self._watching = True
             self.root.after(HOVER_POLL_MS, self._watch_pointer)
+
+    def _place(self, w, h):
+        """作業領域の右下（または右上）に窓を置く。左や上のモニターでは座標が負になる（+-1920 の形で渡す）"""
+        margin_x, margin_y = self._margins
+        x0, y0, area_w, area_h = self.work
+        x = int(x0 + area_w - margin_x - w)
+        if self.cfg.hint_position == "top-right":
+            y = int(y0 + margin_y)
+        else:
+            y = int(y0 + area_h - margin_y - h)
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self._frame = (x, y, w, h)
 
     def _watch_pointer(self):
         """ポインタが重なったら薄くし、離れたら戻す。表示している間、一定間隔で自分を呼び直す
