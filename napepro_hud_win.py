@@ -85,6 +85,12 @@ def screen_infos(root):
         user32 = ctypes.windll.user32
         enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE,
                                        ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+        # 64bit のハンドルが切り詰められないよう引数型を指定する
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                               enum_proc, wintypes.LPARAM]
+        user32.EnumDisplayMonitors.restype = wintypes.BOOL
         found = []
 
         def on_monitor(hmonitor, _hdc, _rect_ptr, _data):

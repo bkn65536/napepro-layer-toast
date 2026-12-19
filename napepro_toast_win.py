@@ -229,7 +229,7 @@ class Controller:
             report_warnings(cfg)
             self.cfg = cfg
             self.toast.mode = cfg.toast_display
-            self.toast.duration =self.duration_override if self.duration_override is not None else cfg.duration
+            self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
 
 
