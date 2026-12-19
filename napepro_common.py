@@ -59,6 +59,7 @@ class Config:
     names: dict = field(default_factory=dict)       # "1" -> "Nav"
     show_gesture_scroll: bool = True
     show_dpi: bool = True
+    show_hints: bool = True
     duration: float = DEFAULT_DURATION
     hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
     hint_style: str = DEFAULT_STYLE
@@ -81,6 +82,36 @@ class HintView:
     name: str       # "Nav"（名前がなければ "Layer 1"）
     color: str      # "#F2B13E"
     rows: tuple     # (("M1", "コピー"), ...)
+
+
+@dataclass(frozen=True)
+class MenuToggle:
+    """メニューのオン／オフの項目。key は Config の属性名と layers.json のキー"""
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
+class MenuChoice:
+    """メニューの選択肢の項目（サブメニュー）。options は ((値, 表示名), ...)"""
+    key: str
+    label: str
+    options: tuple
+
+
+DISPLAY_LABELS = {"main": "メイン", "pointer": "ポインタのある画面", "follow": "ポインタに追従", "all": "全部の画面"}
+
+# メニューバー／タスクトレイのメニュー。None は区切り線。Quit は OS 側で最後に足す
+MENU_ITEMS = (
+    MenuToggle("show_hints", "ヒントを表示"),
+    MenuChoice("hint_style", "スタイル", tuple((style, style) for style in STYLES)),
+    MenuChoice("hint_position", "表示位置", (("bottom-right", "右下"), ("top-right", "右上"))),
+    MenuChoice("hint_display", "ヒントを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in HINT_DISPLAYS)),
+    None,
+    MenuChoice("toast_display", "トーストを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in TOAST_DISPLAYS)),
+    MenuToggle("show_dpi", "DPI のトースト"),
+    MenuToggle("show_gesture_scroll", "ジェスチャー・スクロールのトースト"),
+)
 
 
 def _is_number(value):
@@ -171,6 +202,11 @@ def parse_config(raw) -> Config:
         warn("show_dpi は true か false で書いてください")
         show_dpi = True
 
+    show_hints = raw.get("show_hints", True)
+    if not isinstance(show_hints, bool):
+        warn("show_hints は true か false で書いてください")
+        show_hints = True
+
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
         warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
@@ -216,6 +252,7 @@ def parse_config(raw) -> Config:
         names=names,
         show_gesture_scroll=show_gesture_scroll,
         show_dpi=show_dpi,
+        show_hints=show_hints,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -358,6 +395,7 @@ class HintGroup:
 
     窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
+    cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
     """
 
     def __init__(self, cfg, make_hud, get_screens, get_pointer):
@@ -371,17 +409,24 @@ class HintGroup:
         self._retarget()
 
     def apply_config(self, cfg):
+        was_shown = self.cfg.show_hints
         self.cfg = cfg
         self._retarget()
         for hud, _ in self._huds:
             hud.apply_config(cfg)
+            if cfg.show_hints != was_shown:
+                hud.set_layer(self._shown_layer())
 
     def set_layer(self, layer):
         self.layer = layer
         if self.cfg.hint_display in ("pointer", "follow"):
             self._retarget()
         for hud, _ in self._huds:
-            hud.set_layer(layer)
+            hud.set_layer(self._shown_layer())
+
+    def _shown_layer(self):
+        """窓に渡すレイヤー。show_hints が false のあいだは None（隠す）"""
+        return self.layer if self.cfg.show_hints else None
 
     def poll_pointer(self):
         """OS 側が一定間隔で呼ぶ。follow のときだけ、ポインタのある画面へ窓を移す"""
@@ -413,7 +458,7 @@ class HintGroup:
                     self._huds[i] = (hud, work)
             else:
                 hud = self._make_hud(self.cfg, work)
-                hud.set_layer(self.layer)
+                hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 
 

@@ -79,6 +79,17 @@ class ParseConfigDefaults(unittest.TestCase):
         self.assertIs(cfg.show_dpi, True)
         self.assertEqual(len(cfg.warnings), 1)
 
+    def test_show_hints(self):
+        self.assertIs(nc.parse_config({}).show_hints, True)
+        cfg = nc.parse_config({"show_hints": False})
+        self.assertIs(cfg.show_hints, False)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_show_hints_must_be_bool(self):
+        cfg = nc.parse_config({"show_hints": "no"})
+        self.assertIs(cfg.show_hints, True)
+        self.assertEqual(len(cfg.warnings), 1)
+
     def test_top_level_must_be_object(self):
         with self.assertRaises(nc.ConfigError):
             nc.parse_config([1, 2])
@@ -363,6 +374,28 @@ class HintGroupTest(unittest.TestCase):
         group.apply_config(nc.parse_config({"hint_display": "main"}))
         self.assertEqual(len(self.open_huds()), 1)
 
+    def test_show_hints_false_hides_every_window(self):
+        group = self.make("all")
+        group.set_layer(1)
+        group.apply_config(nc.parse_config({"hint_display": "all", "show_hints": False}))
+        huds = self.open_huds()
+        self.assertEqual(len(huds), 2)
+        self.assertTrue(all(hud.layer is None for hud in huds))
+        group.set_layer(2)                  # 隠しているあいだもレイヤーは覚えておく
+        self.assertTrue(all(hud.layer is None for hud in huds))
+        self.assertEqual(group.layer, 2)
+        group.apply_config(nc.parse_config({"hint_display": "all"}))
+        self.assertTrue(all(hud.layer == 2 for hud in huds))
+
+    def test_new_window_stays_hidden_while_show_hints_false(self):
+        group = self.make("main")
+        group.set_layer(1)
+        group.apply_config(nc.parse_config({"show_hints": False}))
+        group.apply_config(nc.parse_config({"hint_display": "all", "show_hints": False}))
+        huds = self.open_huds()
+        self.assertEqual(len(huds), 2)
+        self.assertTrue(all(hud.layer is None for hud in huds))
+
 
 class FakeToast:
     """ToastGroup のテスト用の窓"""
@@ -423,6 +456,55 @@ class ToastGroupTest(unittest.TestCase):
         group.mode = "main"
         group.show("y")
         self.assertEqual(len([toast for toast in self.made if not toast.closed]), 1)
+
+
+class MenuItems(unittest.TestCase):
+    ALLOWED = {
+        "hint_style": nc.STYLES,
+        "hint_position": nc.POSITIONS,
+        "hint_display": nc.HINT_DISPLAYS,
+        "toast_display": nc.TOAST_DISPLAYS,
+    }
+
+    def entries(self):
+        return [item for item in nc.MENU_ITEMS if item is not None]
+
+    def test_keys_are_config_attributes(self):
+        cfg = nc.parse_config({})
+        for item in self.entries():
+            self.assertTrue(hasattr(cfg, item.key), item.key)
+
+    def test_toggles_are_bool_settings(self):
+        cfg = nc.parse_config({})
+        toggles = [item for item in self.entries() if isinstance(item, nc.MenuToggle)]
+        self.assertEqual([item.key for item in toggles], ["show_hints", "show_dpi", "show_gesture_scroll"])
+        for item in toggles:
+            self.assertIsInstance(getattr(cfg, item.key), bool)
+
+    def test_choice_values_match_validation(self):
+        choices = [item for item in self.entries() if isinstance(item, nc.MenuChoice)]
+        self.assertEqual([item.key for item in choices],
+                         ["hint_style", "hint_position", "hint_display", "toast_display"])
+        for item in choices:
+            self.assertEqual(tuple(value for value, _ in item.options), self.ALLOWED[item.key])
+
+    def test_every_choice_parses_without_warning(self):
+        for item in self.entries():
+            if isinstance(item, nc.MenuChoice):
+                for value, _ in item.options:
+                    cfg = nc.parse_config({item.key: value})
+                    self.assertEqual(getattr(cfg, item.key), value)
+                    self.assertEqual(cfg.warnings, ())
+
+    def test_labels(self):
+        labels = [None if item is None else item.label for item in nc.MENU_ITEMS]
+        self.assertEqual(labels, ["ヒントを表示", "スタイル", "表示位置", "ヒントを出す画面", None,
+                                  "トーストを出す画面", "DPI のトースト", "ジェスチャー・スクロールのトースト"])
+        position = next(item for item in nc.MENU_ITEMS if item is not None and item.key == "hint_position")
+        self.assertEqual(position.options, (("bottom-right", "右下"), ("top-right", "右上")))
+        display = next(item for item in nc.MENU_ITEMS if item is not None and item.key == "hint_display")
+        self.assertEqual([label for _, label in display.options],
+                         ["メイン", "ポインタのある画面", "ポインタに追従", "全部の画面"])
 
 
 class HoverFactor(unittest.TestCase):
