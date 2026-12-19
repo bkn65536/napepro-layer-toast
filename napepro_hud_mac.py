@@ -4,7 +4,9 @@ Nape Pro Layer Toast: macOS のヒント窓
 今いるレイヤーのボタン割り当てを、画面右端に薄く表示し続ける。
 見た目は layers.json の hint_style で選ぶ（tactical / sumi / cyber / plain）。
 
-    hud = HintHUD(cfg)      # メインスレッドで作る
+    hud = HintHUD(cfg, work)    # メインスレッドで作る。work は窓を置く作業領域 (x, y, 幅, 高さ)
+    hud.move_to(work)       # 別の作業領域へ移す（滑り込みはやり直さない）
+    hud.close()             # 窓を閉じる
     hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
     hud.set_layer(None)     # 消す
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
@@ -34,7 +36,7 @@ from AppKit import (
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
 
-from napepro_common import HOVER_POLL, hex_to_rgb, hint_view, hover_factor
+from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor
 
 SKEW = math.tan(math.radians(9))    # tactical の傾き
 ROW_STAGGER = 0.03                  # 行ごとの滑り込みの遅れ（秒）
@@ -56,6 +58,13 @@ def pointer_location():
     """ポインタの位置 (x, y)。窓の frame と同じ、左下原点の画面座標"""
     point = NSEvent.mouseLocation()
     return point.x, point.y
+
+
+def screen_infos():
+    """つながっている画面の一覧（ScreenInfo の並び）。先頭はメニューバーのある画面"""
+    def rect(r):
+        return (r.origin.x, r.origin.y, r.size.width, r.size.height)
+    return [ScreenInfo(frame=rect(s.frame()), work=rect(s.visibleFrame())) for s in NSScreen.screens()]
 
 
 # ---------------------------------------------------------------- 描画の小道具
@@ -484,8 +493,9 @@ class NapeProHintCanvas(NSView):
 class HintHUD:
     """ヒント窓の本体。メインスレッドから使う"""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, work):
         self.cfg = cfg
+        self.work = work            # 窓を置く作業領域 (x, y, 幅, 高さ)。左下原点の画面座標
         self.layer = None
         self.style = None
         self._shown = False
@@ -535,6 +545,21 @@ class HintHUD:
         self.layer = layer
         self._refresh()
 
+    def move_to(self, work):
+        """別の作業領域へ窓を移す。表示中なら位置だけを変え、滑り込みはやり直さない"""
+        self.work = work
+        if self.style is not None:
+            w, h = self.style.size
+            self._place(math.ceil(w), math.ceil(h))
+
+    def close(self):
+        """窓を閉じる。動いているタイマーは世代番号を進めて止める"""
+        self.style = None
+        self._shown = False
+        self._token += 1
+        self._watch_token += 1
+        self.panel.orderOut_(None)
+
     def render_png(self, path, backdrop=None):
         """確認用: いまの内容を PNG に書き出す。backdrop は背景色 (#RRGGBB)"""
         if self.style is None:
@@ -560,16 +585,7 @@ class HintHUD:
         w, h = self.style.size
         w, h = math.ceil(w), math.ceil(h)
 
-        screen = NSScreen.mainScreen()
-        if screen is not None:
-            area = screen.visibleFrame()
-            out = self.style.outset
-            x = area.origin.x + area.size.width - self.style.margin_x - w + out
-            if self.cfg.hint_position == "top-right":
-                y = area.origin.y + area.size.height - self.style.margin_y - h + out
-            else:
-                y = area.origin.y + self.style.margin_y - out
-            self.panel.setFrame_display_(NSMakeRect(x, y, w, h), False)
+        self._place(w, h)
         bounds = NSMakeRect(0, 0, w, h)
         self.effect.setFrame_(bounds)
         self.canvas.setFrame_(bounds)
@@ -594,6 +610,17 @@ class HintHUD:
             self._fade_to(self._hover, SHOW_FADE)
             self._watch_token += 1
             AppHelper.callLater(HOVER_POLL, self._watch_pointer, self._watch_token)
+
+    def _place(self, w, h):
+        """作業領域の右下（または右上）に窓を置く"""
+        x0, y0, area_w, area_h = self.work
+        out = self.style.outset
+        x = x0 + area_w - self.style.margin_x - w + out
+        if self.cfg.hint_position == "top-right":
+            y = y0 + area_h - self.style.margin_y - h + out
+        else:
+            y = y0 + self.style.margin_y - out
+        self.panel.setFrame_display_(NSMakeRect(x, y, w, h), False)
 
     def _hide(self):
         self.style = None
