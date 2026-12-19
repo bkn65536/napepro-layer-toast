@@ -69,6 +69,7 @@
       ["01-04+M1", "Base へ戻る（長押し）"]
     ]
   },
+  "show_hints": true,
   "hint_style": "tactical",
   "hint_opacity": 0.6,
   "hint_blur": true,
