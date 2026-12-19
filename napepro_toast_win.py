@@ -245,6 +245,7 @@ class Controller:
         self.toast = toast
         self.hud = hud
         self.duration_override = duration_override
+        self.on_reload = None    # 設定を読み直したあとに呼ぶ（トレイのチェック表示の更新用）
 
     def handle(self, kind, value):
         if kind == "connect":
@@ -283,6 +284,8 @@ class Controller:
             self.toast.mode = cfg.toast_display
             self.toast.duration = self.duration_override if self.duration_override is not None else cfg.duration
             self.hud.apply_config(cfg)
+            if self.on_reload is not None:
+                self.on_reload()
 
 
 # ---------------------------------------------------------------- main
@@ -319,6 +322,8 @@ def main():
     ctl = Controller(cfg, watcher, toasts, huds, args.duration)
     q = queue.Queue()
     tray = setup_tray(root, q, lambda: ctl.cfg)
+    if tray is not None:
+        ctl.on_reload = tray.update_menu
 
     # どちらも途中で例外が起きても止まらないよう、次回の予約を finally で行う
     # （例外そのものは Tk が標準エラーに出す）

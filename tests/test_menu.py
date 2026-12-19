@@ -218,6 +218,33 @@ class WinSetValue(ConfigFileCase):
         self.assertEqual(ctl.cfg.hint_style, "tactical")
         self.assertEqual(self.read(), "{ broken")
 
+    def test_on_reload_fires_after_set(self):
+        ctl = self.make()
+        ctl.on_reload = mock.Mock()
+        ctl.handle("set", ("hint_style", "cyber"))
+        ctl.on_reload.assert_called_once_with()
+
+    def test_on_reload_fires_after_hand_edit(self):
+        ctl = self.make()
+        ctl.on_reload = mock.Mock()
+        self.write(START_TEXT.replace('"tactical"', '"cyber"'))
+        st = os.stat(self.path)
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        ctl.poll_config()
+        self.assertEqual(ctl.cfg.hint_style, "cyber")
+        ctl.on_reload.assert_called_once_with()
+
+    def test_on_reload_not_fired_when_save_fails(self):
+        ctl = self.make()
+        ctl.on_reload = mock.Mock()
+        self.write("{ broken")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctl.handle("set", ("hint_style", "cyber"))
+        ctl.on_reload.assert_not_called()
+
+    def test_on_reload_defaults_to_none(self):
+        self.assertIsNone(self.make().on_reload)
+
 
 if __name__ == "__main__":
     unittest.main()
