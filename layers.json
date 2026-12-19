@@ -14,6 +14,7 @@
   "show_gesture_scroll": true,
   "duration": 1.0,
   "show_dpi": true,
+  "toast_display": "main",
   "hints": {
     "0": [
       ["M1", "Ctrl"],
@@ -72,5 +73,6 @@
   "hint_opacity": 0.6,
   "hint_blur": true,
   "hint_hover_opacity": 0.15,
-  "hint_position": "bottom-right"
+  "hint_position": "bottom-right",
+  "hint_display": "main"
 }
