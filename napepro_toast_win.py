@@ -419,6 +419,8 @@ def main():
     def demo_step(i):
         """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
         layers = sorted(ctl.cfg.hints)
+        if ctl.meter.value is None:
+            ctl.handle("battery", 80)   # デモでも電池の表示を見られるように、仮の残量を渡す（切断のあとも渡し直す）
         if not layers:
             if i == 0:
                 print("! 設定に hints がないので、ヒントは表示されません", flush=True)
@@ -430,7 +432,6 @@ def main():
         root.after(DEMO_INTERVAL_MS, demo_step, i + 1)
 
     if args.demo:
-        ctl.handle("battery", 80)  # デモでも電池の表示を見られるように、仮の残量を渡す
         root.after(500, demo_step, 0)
     else:
         threading.Thread(target=hid_loop, args=(q,), daemon=True).start()

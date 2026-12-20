@@ -480,6 +480,8 @@ def hid_loop(lib, ctl):
 def demo_step(ctl, i):
     """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
     layers = sorted(ctl.cfg.hints)
+    if ctl.meter.value is None:
+        ctl.on_battery(80)  # デモでも電池の表示を見られるように、仮の残量を渡す（切断のあとも渡し直す）
     if not layers:
         if i == 0:
             print("! 設定に hints がないので、ヒントは表示されません", flush=True)
@@ -541,7 +543,6 @@ def main():
     actions.status = status  # GC 防止
 
     if args.demo:
-        ctl.on_battery(80)  # デモでも電池の表示を見られるように、仮の残量を渡す
         AppHelper.callLater(0.5, demo_step, ctl, 0)
     else:
         threading.Thread(target=hid_loop, args=(lib, ctl), daemon=True).start()
