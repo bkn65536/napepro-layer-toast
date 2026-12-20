@@ -37,8 +37,8 @@ except ImportError:
 
 from napepro_common import (
     GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, RAW_USAGE_PAGE, SCROLL_LAYER,
-    MENU_ITEMS, ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup, dpi_changed, dpi_text,
-    duration_arg, front_app_label, last_state, load_config, parse_config, pick_raw_device, save_config_value,
+    MENU_ITEMS, BatteryMeter, ConfigError, ConfigWatcher, DeviceState, HintGroup, MenuToggle, ToastGroup,
+    dpi_changed, dpi_text, duration_arg, front_app_label, last_battery, last_state, load_config, parse_config, pick_raw_device, save_config_value,
     toast_text,
 )
 from napepro_hud_win import HintHUD, foreground_app, screen_infos
@@ -63,9 +63,9 @@ def find_raw_device():
 
 
 def hid_loop(q):
-    """デバイスからの通知を ("connect" | "layer" | "dpi" | "disconnect", 値) として q に積む
+    """デバイスからの通知を ("connect" | "layer" | "dpi" | "battery" | "disconnect", 値) として q に積む
 
-    値は "layer" ならレイヤー番号、"dpi" なら 0 始まりの DPI の段階、それ以外は None。
+    値は "layer" ならレイヤー番号、"dpi" なら 0 始まりの DPI の段階、"battery" なら残量（%）、それ以外は None。
     """
     waiting = False
     while True:
@@ -94,7 +94,7 @@ def hid_loop(q):
                 report = dev.read(64, timeout_ms=500)
                 if not report:
                     continue
-                # 直後に連続して来るレポートをまとめ、最後の状態通知（a3）だけ使う
+                # 直後に連続して来るレポートをまとめ、最後の状態通知（a3）と最後の残量（a7 30）だけ使う
                 reports = [report]
                 while True:
                     more = dev.read(64, timeout_ms=25)
@@ -103,6 +103,9 @@ def hid_loop(q):
                     reports.append(more)
                 for r in reports:
                     log("report:", " ".join(f"{b:02x}" for b in r[:8]))
+                battery = last_battery(reports)
+                if battery is not None:
+                    q.put(("battery", battery))
                 state = last_state(reports)
                 if state is None:
                     continue
@@ -286,6 +289,7 @@ class Controller:
         self.toast = toast
         self.hud = hud
         self.duration_override = duration_override
+        self.meter = BatteryMeter()     # バッテリー残量の揺れをならす
         self.on_reload = None    # 設定を読み直したあとに呼ぶ（トレイのチェック表示の更新用）
         self.copy_text = None    # 文字列をクリップボードに写す（main で Tk のクリップボードにつなぐ）
 
@@ -294,6 +298,8 @@ class Controller:
             # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
             self.hud.set_layer(0)
         elif kind == "disconnect":
+            self.meter.reset()
+            self.hud.set_battery(None)
             self.hud.set_layer(None)
         elif kind == "layer":
             if self.cfg.show_gesture_scroll or value not in (GESTURE_LAYER, SCROLL_LAYER):
@@ -302,6 +308,9 @@ class Controller:
         elif kind == "dpi":
             if self.cfg.show_dpi:
                 self.toast.show(dpi_text(value))
+        elif kind == "battery":
+            self.meter.add(value)
+            self.hud.set_battery(self.meter.value)
         elif kind == "set":
             self.set_value(*value)
         elif kind == "copy_app":

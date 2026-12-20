@@ -75,7 +75,7 @@ class WinHidLoop(unittest.TestCase):
         items = []
         while not q.empty():
             items.append(q.get())
-        self.assertEqual(items, [("connect", None), ("layer", 2), ("dpi", 3), ("layer", 0)])
+        self.assertEqual(items, [("connect", None), ("battery", 92), ("layer", 2), ("dpi", 3), ("layer", 0)])
 
     def test_dpi_press_right_after_connect_on_base_is_silent(self):
         class DpiFirstHid:
@@ -124,16 +124,18 @@ class MacHidLoop(unittest.TestCase):
             def on_connect(self): pass
             def on_layer(self, layer): pass
             def on_dpi(self, dpi): pass
+            def on_battery(self, percent): pass
 
         with self.assertRaises(StopLoop):
             toast_mac.hid_loop(FakeMacLib(), Ctl())
-        self.assertEqual(self.calls, [("on_connect", ()), ("on_layer", (2,)), ("on_dpi", (3,)), ("on_layer", (0,))])
+        self.assertEqual(self.calls, [("on_connect", ()), ("on_battery", (92,)), ("on_layer", (2,)), ("on_dpi", (3,)), ("on_layer", (0,))])
 
     def test_dpi_press_right_after_connect_on_base_is_silent(self):
         class Ctl:
             def on_connect(self): pass
             def on_layer(self, layer): pass
             def on_dpi(self, dpi): pass
+            def on_battery(self, percent): pass
 
         with self.assertRaises(StopLoop):
             toast_mac.hid_loop(FakeMacLib(READS_DPI_FIRST_ON_BASE), Ctl())
