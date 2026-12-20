@@ -423,6 +423,8 @@ class FakeHud:
         self.cfg = cfg
         self.work = work
         self.layer = None
+        self.battery = None
+        self.batteries = []
         self.moves = []
         self.applied = []
         self.closed = False
@@ -433,6 +435,10 @@ class FakeHud:
 
     def set_layer(self, layer):
         self.layer = layer
+
+    def set_battery(self, percent):
+        self.battery = percent
+        self.batteries.append(percent)
 
     def move_to(self, work):
         self.moves.append(work)
@@ -554,6 +560,26 @@ class HintGroupTest(unittest.TestCase):
         huds = self.open_huds()
         self.assertEqual(len(huds), 2)
         self.assertTrue(all(hud.layer is None for hud in huds))
+
+    def test_battery_reaches_every_window(self):
+        group = self.make("all")
+        group.set_battery(92)
+        self.assertEqual([hud.battery for hud in self.open_huds()], [92, 92])
+        self.assertEqual(group.battery, 92)
+
+    def test_same_battery_sends_nothing(self):
+        group = self.make("main")
+        hud = self.open_huds()[0]
+        group.set_battery(92)
+        group.set_battery(92)
+        self.assertEqual(hud.batteries, [None, 92])     # 最初の None は作ったときに渡したもの
+
+    def test_new_window_gets_battery(self):
+        group = self.make("all", screens=(SCREEN_A,))
+        group.set_battery(40)
+        self.screens = [SCREEN_A, SCREEN_B]
+        group.screens_changed()
+        self.assertEqual(self.made[1].battery, 40)
 
 
 class HintGroupAppTest(unittest.TestCase):

@@ -605,7 +605,7 @@ def target_screens(mode, screens, pointer) -> list:
 class HintGroup:
     """ヒント窓を、表示モード（hint_display）に合わせて画面ごとに持つ
 
-    窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
+    窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / set_battery(percent) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
     cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
     窓に渡す設定は、hints を前面のアプリ（app）に合わせたもの。cfg は読み込んだ設定そのものを持つ。
@@ -616,6 +616,7 @@ class HintGroup:
         self.app = None     # 前面のアプリ（FrontApp か None）
         self._view = cfg    # 窓に渡している設定（hints を app に合わせたもの）
         self.layer = None
+        self.battery = None     # バッテリー残量（%）。分からなければ None
         self._make_hud = make_hud
         self._get_screens = get_screens
         self._get_pointer = get_pointer
@@ -655,6 +656,14 @@ class HintGroup:
         for hud, _ in self._huds:
             hud.set_layer(self._shown_layer())
 
+    def set_battery(self, percent):
+        """バッテリー残量を覚え、各窓に渡す。今と同じなら何もしない"""
+        if percent == self.battery:
+            return
+        self.battery = percent
+        for hud, _ in self._huds:
+            hud.set_battery(percent)
+
     def _shown_layer(self):
         """窓に渡すレイヤー。show_hints が false のあいだは None（隠す）"""
         return self.layer if self.cfg.show_hints else None
@@ -689,6 +698,7 @@ class HintGroup:
                     self._huds[i] = (hud, work)
             else:
                 hud = self._make_hud(self._view, work)
+                hud.set_battery(self.battery)
                 hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 
