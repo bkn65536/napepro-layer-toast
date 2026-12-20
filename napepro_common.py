@@ -19,6 +19,16 @@ from typing import Optional
 KEYCHRON_VID = 0x3434
 RAW_USAGE_PAGE = 0xFF60
 MSG_LAYER = 0xA3
+MSG_BATTERY = 0xA7
+BATTERY_REPORT = 0x30   # a7 30 <残量%> がデバイスから自発的に届く（2026-12-20 の実測）
+BATTERY_SAMPLES = 5     # 残量の揺れをならすのに使う直近の回数
+LOW_BATTERY = 20        # この % 以下なら残量の表示を赤くする
+LOW_BATTERY_COLOR = "#E5484D"
+BATTERY_ICON_W = 22     # 電池のアイコンの本体の幅（端子を除く）
+BATTERY_ICON_H = 11
+BATTERY_NUB_W = 2       # 電池の端子
+BATTERY_NUB_H = 5
+BATTERY_GAP = 5         # アイコンと数字のあいだ
 GESTURE_LAYER = 8   # 内部番号 9 (MO(9))
 SCROLL_LAYER = 9    # 内部番号 10 (MO(10))
 
@@ -61,6 +71,7 @@ class Config:
     show_gesture_scroll: bool = True
     show_dpi: bool = True
     show_hints: bool = True
+    show_battery: bool = True
     duration: float = DEFAULT_DURATION
     hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
     hint_style: str = DEFAULT_STYLE
@@ -121,6 +132,7 @@ MENU_ITEMS = (
     MenuChoice("hint_style", "スタイル", tuple((style, style) for style in STYLES)),
     MenuChoice("hint_position", "表示位置", (("bottom-right", "右下"), ("top-right", "右上"))),
     MenuChoice("hint_display", "ヒントを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in HINT_DISPLAYS)),
+    MenuToggle("show_battery", "バッテリー残量"),
     None,
     MenuChoice("toast_display", "トーストを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in TOAST_DISPLAYS)),
     MenuToggle("show_dpi", "DPI のトースト"),
@@ -256,6 +268,11 @@ def parse_config(raw) -> Config:
         warn("show_hints は true か false で書いてください")
         show_hints = True
 
+    show_battery = raw.get("show_battery", True)
+    if not isinstance(show_battery, bool):
+        warn("show_battery は true か false で書いてください")
+        show_battery = True
+
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
         warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
@@ -302,6 +319,7 @@ def parse_config(raw) -> Config:
         show_gesture_scroll=show_gesture_scroll,
         show_dpi=show_dpi,
         show_hints=show_hints,
+        show_battery=show_battery,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -587,7 +605,7 @@ def target_screens(mode, screens, pointer) -> list:
 class HintGroup:
     """ヒント窓を、表示モード（hint_display）に合わせて画面ごとに持つ
 
-    窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / move_to(work) / close() を持つ。
+    窓は make_hud(cfg, work) で作る。窓は apply_config(cfg) / set_layer(layer) / set_battery(percent) / move_to(work) / close() を持つ。
     get_screens() は ScreenInfo の並び（先頭がメインの画面）、get_pointer() はポインタ位置 (x, y) か None を返す。
     cfg.show_hints が false のあいだは、窓に None を渡して隠す（レイヤーは覚えておく）。
     窓に渡す設定は、hints を前面のアプリ（app）に合わせたもの。cfg は読み込んだ設定そのものを持つ。
@@ -598,6 +616,7 @@ class HintGroup:
         self.app = None     # 前面のアプリ（FrontApp か None）
         self._view = cfg    # 窓に渡している設定（hints を app に合わせたもの）
         self.layer = None
+        self.battery = None     # バッテリー残量（%）。分からなければ None
         self._make_hud = make_hud
         self._get_screens = get_screens
         self._get_pointer = get_pointer
@@ -637,6 +656,14 @@ class HintGroup:
         for hud, _ in self._huds:
             hud.set_layer(self._shown_layer())
 
+    def set_battery(self, percent):
+        """バッテリー残量を覚え、各窓に渡す。今と同じなら何もしない"""
+        if percent == self.battery:
+            return
+        self.battery = percent
+        for hud, _ in self._huds:
+            hud.set_battery(percent)
+
     def _shown_layer(self):
         """窓に渡すレイヤー。show_hints が false のあいだは None（隠す）"""
         return self.layer if self.cfg.show_hints else None
@@ -671,6 +698,7 @@ class HintGroup:
                     self._huds[i] = (hud, work)
             else:
                 hud = self._make_hud(self._view, work)
+                hud.set_battery(self.battery)
                 hud.set_layer(self._shown_layer())
                 self._huds.append((hud, work))
 
@@ -776,6 +804,72 @@ def dpi_changed(prev: Optional[DeviceState], cur: DeviceState) -> bool:
 def dpi_text(dpi: int) -> str:
     """DPI 切替トーストの文字列。段階は 0 始まりなので 1 を足して見せる"""
     return f"DPI {dpi + 1}"
+
+
+def parse_battery_report(report) -> Optional[int]:
+    """a7 30 <残量%> のレポートなら残量（0〜100）を返す。それ以外は None"""
+    if len(report) < 3 or report[0] != MSG_BATTERY or report[1] != BATTERY_REPORT:
+        return None
+    percent = report[2]
+    return percent if 0 <= percent <= 100 else None
+
+
+def last_battery(reports) -> Optional[int]:
+    """続けて届いたレポートの中で、最後の残量。残量のレポートがなければ None"""
+    percent = None
+    for report in reports:
+        parsed = parse_battery_report(report)
+        if parsed is not None:
+            percent = parsed
+    return percent
+
+
+class BatteryMeter:
+    """残量の揺れをならす。直近 BATTERY_SAMPLES 回の最小値
+
+    充電の目安にするため、揺れで高めに出るより低めに出るほうを選ぶ。
+    """
+
+    def __init__(self):
+        self._values = []
+
+    def add(self, percent):
+        self._values.append(percent)
+        del self._values[:-BATTERY_SAMPLES]
+
+    def reset(self):
+        self._values = []
+
+    @property
+    def value(self) -> Optional[int]:
+        return min(self._values) if self._values else None
+
+
+def battery_text(percent: int) -> str:
+    return f"{percent}%"
+
+
+def battery_low(percent: int) -> bool:
+    return percent <= LOW_BATTERY
+
+
+def battery_icon(x, y, percent: int):
+    """電池のアイコンの (本体の外形, 端子, 中の塗り)。どれも (x, y, 幅, 高さ) で、x, y は本体の左上（y は下向き）
+
+    塗りは本体の内側 2px から、残量の割合だけの幅。0% でなければ最低 1px 塗る。
+    """
+    body = (x, y, BATTERY_ICON_W, BATTERY_ICON_H)
+    nub = (x + BATTERY_ICON_W, y + (BATTERY_ICON_H - BATTERY_NUB_H) / 2, BATTERY_NUB_W, BATTERY_NUB_H)
+    inner_w = BATTERY_ICON_W - 4
+    percent = min(100, max(0, percent))
+    fill_w = 0 if percent == 0 else max(1, inner_w * percent / 100)
+    fill = (x + 2, y + 2, fill_w, BATTERY_ICON_H - 4)
+    return body, nub, fill
+
+
+def battery_block_width(text_width) -> float:
+    """電池のアイコンと数字に確保する幅。text_width は数字（100%）の幅"""
+    return BATTERY_ICON_W + BATTERY_NUB_W + BATTERY_GAP + text_width
 
 
 def duration_arg(text) -> float:

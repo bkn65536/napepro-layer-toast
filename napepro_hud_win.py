@@ -9,6 +9,7 @@ Nape Pro Layer Toast: Windows のヒント窓（簡易描画）
     hud.close()             # 窓を閉じる
     hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
     hud.set_layer(None)     # 消す
+    hud.set_battery(92)     #バッテリー残量（%）。None なら出さない
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
 
 窓はマウス操作を下のアプリへ素通しする。ポインタが重なっている間は薄くなり、下の内容が見える
@@ -27,7 +28,11 @@ import traceback
 import unicodedata
 from tkinter import font as tkfont
 
-from napepro_common import HOVER_POLL, FrontApp, ScreenInfo, hex_to_rgb, hint_view, hover_factor, same_hint_display
+from napepro_common import (
+    BATTERY_GAP, BATTERY_ICON_H, BATTERY_ICON_W, BATTERY_NUB_W, HOVER_POLL, LOW_BATTERY_COLOR, FrontApp, ScreenInfo,
+    battery_block_width, battery_icon, battery_low, battery_text, hex_to_rgb, hint_view, hover_factor,
+    same_hint_display,
+)
 
 CHROMA = "#010203"      # この色で塗った部分は透明に抜ける（-transparentcolor）
 PAPER = "#F4F2EC"
@@ -226,6 +231,7 @@ class HintHUD:
         self.work = work            # 窓を置く作業領域 (x, y, 幅, 高さ)。左上原点の画面座標
         self._margins = (0, 0)      # 作業領域の端からの余白 (横, 縦)。描画のたびに決まる
         self.layer = None
+        self.battery = None         # バッテリー残量（%）。分からなければ None
         self._fonts = {}
         self._frame = None          # 表示中の窓の (x, y, 幅, 高さ)。消えている間は None
         self._alpha = None          # いま窓に設定してある濃さ
@@ -251,6 +257,14 @@ class HintHUD:
     def set_layer(self, layer):
         self.layer = layer
         self._refresh()
+
+    def set_battery(self, percent):
+        """残量を覚え、表示中なら描き直す（幅は確保してあるので窓の大きさは変わらない）"""
+        if percent == self.battery:
+            return
+        self.battery = percent
+        if self._frame is not None:
+            self._refresh()
 
     def move_to(self, work):
         """別の作業領域へ窓を移す"""
@@ -362,6 +376,35 @@ class HintHUD:
         """左端 x、ベースライン位置を指定して文字を置く"""
         self.canvas.create_text(x, baseline + font.metrics("descent"), text=text, font=font, fill=fill, anchor="sw")
 
+    def _battery_width(self, font):
+        """電池のアイコンと数字に確保する幅。数字は 100% の幅で取る。show_battery が false なら 0"""
+        if not self.cfg.show_battery:
+            return 0
+        return battery_block_width(font.measure("100%"))
+
+    def _battery_color(self, normal):
+        """残量の表示の色。少なければ赤"""
+        return LOW_BATTERY_COLOR if battery_low(self.battery) else normal
+
+    def _battery_icon(self, x, y, color):
+        """本体の左上 (x, y) に電池のアイコンを描く"""
+        c = self.canvas
+        (bx, by, bw, bh), (nx, ny, nw, nh), (fx, fy, fw, fh) = battery_icon(x, y, self.battery)
+        c.create_rectangle(bx, by, bx + bw - 1, by + bh - 1, outline=color, width=1)
+        c.create_rectangle(nx, ny, nx + nw, ny + nh, fill=color, outline="")
+        if fw > 0:
+            c.create_rectangle(fx, fy, fx + fw, fy + fh, fill=color, outline="")
+
+    def _draw_battery(self, right, mid_y, font, color):
+        """確保した幅の右端 right、縦の中心 mid_y に、アイコンと数字を横に並べて描く。残量が分からなければ描かない"""
+        if not self.cfg.show_battery or self.battery is None:
+            return
+        color = self._battery_color(color)
+        x = right - self._battery_width(font)
+        self._battery_icon(x, mid_y - BATTERY_ICON_H / 2, color)
+        self.canvas.create_text(x + BATTERY_ICON_W + BATTERY_NUB_W + BATTERY_GAP, mid_y,
+                                text=battery_text(self.battery), font=font, fill=color, anchor="w")
+
     # ---- plain: 暗い箱 + 色面のキー
 
     def _paint_plain(self, view):
@@ -370,11 +413,14 @@ class HintHUD:
         key_h, row_gap, col_gap = 23, 7, 10
         key_font, act_font, name_font = self._font(ALT, 13), self._font(SANS, 14, bold=False), self._font(SANS, 13)
         key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 32, 7, row_gap, col_gap)
-        w = pad_l + max(rows_w, name_font.measure(view.name) + 1) + pad_r
+        bat_font = self._font(ALT, 13)
+        bat_w = self._battery_width(bat_font)
+        w = pad_l + max(rows_w, name_font.measure(view.name) + 1 + (16 + bat_w if bat_w else 0)) + pad_r
         rows_y = pad_t + 13 + 10
         h = rows_y + rows_h + pad_b
         c.create_rectangle(0, 0, w, h, fill="#1E2226", outline="")
         c.create_text(pad_l + 1, pad_t + 6, text=view.name, font=name_font, fill="#DDE1E4", anchor="w")
+        self._draw_battery(w - pad_r, pad_t + 6, bat_font, "#DDE1E4")
         for i, (key, act) in enumerate(view.rows):
             y = rows_y + i * (key_h + row_gap)
             kw = key_ws[i]
@@ -396,7 +442,9 @@ class HintHUD:
         key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 40, 8, row_gap, col_gap)
         name = view.name.upper()
         num_w = num_font.measure(view.number)
-        inner_w = max(num_w + 10 + name_font.measure(name) + 28, rows_w)
+        bat_font = self._font(COND, 15)
+        bat_w = self._battery_width(bat_font)
+        inner_w = max(num_w + 10 + name_font.measure(name) + 28 + (bat_w + 16 if bat_w else 0), rows_w)
         w = pad_l + inner_w + pad_r
         rows_y = pad_t + head_h + 11
         h = rows_y + rows_h + pad_b
@@ -407,6 +455,7 @@ class HintHUD:
         name_x = pad_l + num_w + 10
         self._baseline_text(name_x, head_bottom - 7, name, name_font, PAPER)
         c.create_rectangle(name_x, head_bottom - 1, pad_l + inner_w, head_bottom, fill=mix("#FFFFFF", bg, 0.5), outline="")
+        self._draw_battery(pad_l + inner_w, head_bottom - 7 - name_font.metrics("ascent") * 0.35, bat_font, PAPER)
         for i, (key, act) in enumerate(view.rows):
             y = rows_y + i * (key_h + row_gap)
             kw = key_ws[i]
@@ -441,7 +490,9 @@ class HintHUD:
                 run += ch
         banner_h = 12 + sum(length for _, _, length in items) + 20
 
-        inner_h = max(rows_h, banner_h - pad_t)
+        bat_font = self._font(COND, 13)
+        battery_h = (10 + BATTERY_ICON_H + 5 + 13) if self.cfg.show_battery else 0
+        inner_h = max(rows_h, banner_h + battery_h - pad_t)
         rows_y = pad_t + (inner_h - rows_h) // 2
         banner_x = pad_l + rows_w + banner_gap
         w = banner_x + banner_w + banner_right
@@ -465,6 +516,14 @@ class HintHUD:
                     for j, ch in enumerate(text):
                         c.create_text(cx, y + j * step, text=ch, font=banner_font, fill=ink, anchor="n")
             y += length
+
+        if self.cfg.show_battery and self.battery is not None:
+            # 短冊の下に、アイコンと、その下に数字を、短冊の中心に合わせて描く
+            color = self._battery_color(ivory)
+            top = banner_h + 10
+            self._battery_icon(cx - (BATTERY_ICON_W + BATTERY_NUB_W) / 2, top, color)
+            c.create_text(cx, top + BATTERY_ICON_H + 5, text=battery_text(self.battery),
+                          font=bat_font, fill=color, anchor="n")
 
         for i, (key, act) in enumerate(view.rows):
             y = rows_y + i * (key_h + row_gap)
@@ -501,12 +560,18 @@ class HintHUD:
         key_ws, col1, rows_w, rows_h = self._rows(view, key_font, act_font, key_h, 38, 7, row_gap, col_gap)
         tag = f"{view.number}  {view.name.upper()}"
         tag_w = 10 + tag_font.measure(tag) + 20
-        w = max(pad_l + rows_w + pad_r, tag_x + tag_w + 24)
+        bat_font = self._font(COND, 13)
+        bat_w = self._battery_width(bat_font)
+        widths = [pad_l + rows_w + pad_r, tag_x + tag_w + 24]
+        if bat_w:
+            widths.append(tag_x + tag_w + 16 + bat_w + pad_r)     # タグと重ならないように
+        w = max(widths)
         h = pad_t + rows_h + pad_b
         c.create_polygon(cut, 1, w - 1, 1, w - 1, h - cut, w - cut, h - 1, 1, h - 1, 1, cut,
                          fill=bg, outline=view.color, width=2)
         c.create_polygon(tag_x, 0, tag_x + tag_w, 0, tag_x + tag_w - 10, tag_h, tag_x, tag_h, fill=view.color, outline="")
         c.create_text(tag_x + 10, tag_h / 2 + 1, text=tag, font=tag_font, fill="#070B14", anchor="w")
+        self._draw_battery(w - pad_r, tag_h / 2 + 1, bat_font, "#EAF4FF")
         key_fill = mix(view.color, bg, 0.16)
         for i, (key, act) in enumerate(view.rows):
             y = pad_t + i * (key_h + row_gap)

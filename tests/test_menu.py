@@ -70,6 +70,20 @@ class FakeHuds:
         self.applied.append(cfg)
 
 
+class FakeDeviceHuds:
+    """デバイスからの通知を受け取る HintGroup の代わり"""
+
+    def __init__(self):
+        self.layers = []
+        self.batteries = []
+
+    def set_layer(self, layer):
+        self.layers.append(layer)
+
+    def set_battery(self, percent):
+        self.batteries.append(percent)
+
+
 class FakeAppHuds:
     """前面のアプリを受け取る HintGroup の代わり"""
 
@@ -224,6 +238,28 @@ class MacFrontApp(unittest.TestCase):
 
 
 @unittest.skipIf(toast_mac is None, "PyObjC がない")
+class MacBattery(unittest.TestCase):
+    def make(self):
+        self.huds = FakeDeviceHuds()
+        return toast_mac.Controller(nc.parse_config({}), None, None, self.huds, None)
+
+    def test_battery_is_smoothed(self):
+        ctl = self.make()
+        for percent in (90, 92, 89):
+            ctl.on_battery(percent)
+        self.assertEqual(self.huds.batteries, [90, 90, 89])
+
+    def test_disconnect_clears_battery(self):
+        ctl = self.make()
+        ctl.on_battery(90)
+        ctl.on_disconnect()
+        self.assertEqual(self.huds.batteries, [90, None])
+        self.assertEqual(self.huds.layers, [None])
+        ctl.on_battery(50)
+        self.assertEqual(self.huds.batteries[-1], 50)   # 切断前の値は残らない
+
+
+@unittest.skipIf(toast_mac is None, "PyObjC がない")
 class MacSetValue(ConfigFileCase):
     def make(self):
         return toast_mac.Controller(nc.load_config(self.path), nc.ConfigWatcher(self.path),
@@ -375,6 +411,27 @@ class WinCopyApp(unittest.TestCase):
     def test_copy_app_without_app_does_nothing(self):
         self.make(None).handle("copy_app", None)
         self.assertEqual(self.copied, [])
+
+
+class WinBattery(unittest.TestCase):
+    def make(self):
+        self.huds = FakeDeviceHuds()
+        return toast_win.Controller(nc.parse_config({}), None, None, self.huds, None)
+
+    def test_battery_is_smoothed(self):
+        ctl = self.make()
+        for percent in (90, 92, 89):
+            ctl.handle("battery", percent)
+        self.assertEqual(self.huds.batteries, [90, 90, 89])
+
+    def test_disconnect_clears_battery(self):
+        ctl = self.make()
+        ctl.handle("battery", 90)
+        ctl.handle("disconnect", None)
+        self.assertEqual(self.huds.batteries, [90, None])
+        self.assertEqual(self.huds.layers, [None])
+        ctl.handle("battery", 50)
+        self.assertEqual(self.huds.batteries[-1], 50)   # 切断前の値は残らない
 
 
 class WinSetValue(ConfigFileCase):

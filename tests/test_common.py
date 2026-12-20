@@ -91,6 +91,17 @@ class ParseConfigDefaults(unittest.TestCase):
         self.assertIs(cfg.show_hints, True)
         self.assertEqual(len(cfg.warnings), 1)
 
+    def test_show_battery(self):
+        self.assertIs(nc.parse_config({}).show_battery, True)
+        cfg = nc.parse_config({"show_battery": False})
+        self.assertIs(cfg.show_battery, False)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_show_battery_must_be_bool(self):
+        cfg = nc.parse_config({"show_battery": "yes"})
+        self.assertIs(cfg.show_battery, True)
+        self.assertEqual(cfg.warnings, ("show_battery は true か false で書いてください",))
+
     def test_top_level_must_be_object(self):
         with self.assertRaises(nc.ConfigError):
             nc.parse_config([1, 2])
@@ -412,6 +423,8 @@ class FakeHud:
         self.cfg = cfg
         self.work = work
         self.layer = None
+        self.battery = None
+        self.batteries = []
         self.moves = []
         self.applied = []
         self.closed = False
@@ -422,6 +435,10 @@ class FakeHud:
 
     def set_layer(self, layer):
         self.layer = layer
+
+    def set_battery(self, percent):
+        self.battery = percent
+        self.batteries.append(percent)
 
     def move_to(self, work):
         self.moves.append(work)
@@ -543,6 +560,26 @@ class HintGroupTest(unittest.TestCase):
         huds = self.open_huds()
         self.assertEqual(len(huds), 2)
         self.assertTrue(all(hud.layer is None for hud in huds))
+
+    def test_battery_reaches_every_window(self):
+        group = self.make("all")
+        group.set_battery(92)
+        self.assertEqual([hud.battery for hud in self.open_huds()], [92, 92])
+        self.assertEqual(group.battery, 92)
+
+    def test_same_battery_sends_nothing(self):
+        group = self.make("main")
+        hud = self.open_huds()[0]
+        group.set_battery(92)
+        group.set_battery(92)
+        self.assertEqual(hud.batteries, [None, 92])     # 最初の None は作ったときに渡したもの
+
+    def test_new_window_gets_battery(self):
+        group = self.make("all", screens=(SCREEN_A,))
+        group.set_battery(40)
+        self.screens = [SCREEN_A, SCREEN_B]
+        group.screens_changed()
+        self.assertEqual(self.made[1].battery, 40)
 
 
 class HintGroupAppTest(unittest.TestCase):
@@ -692,7 +729,8 @@ class MenuItems(unittest.TestCase):
     def test_toggles_are_bool_settings(self):
         cfg = nc.parse_config({})
         toggles = [item for item in self.entries() if isinstance(item, nc.MenuToggle)]
-        self.assertEqual([item.key for item in toggles], ["show_hints", "show_dpi", "show_gesture_scroll"])
+        self.assertEqual([item.key for item in toggles],
+                         ["show_hints", "show_battery", "show_dpi", "show_gesture_scroll"])
         for item in toggles:
             self.assertIsInstance(getattr(cfg, item.key), bool)
 
@@ -713,7 +751,7 @@ class MenuItems(unittest.TestCase):
 
     def test_labels(self):
         labels = [None if item is None else item.label for item in nc.MENU_ITEMS]
-        self.assertEqual(labels, ["ヒントを表示", "スタイル", "表示位置", "ヒントを出す画面", None,
+        self.assertEqual(labels, ["ヒントを表示", "スタイル", "表示位置", "ヒントを出す画面", "バッテリー残量", None,
                                   "トーストを出す画面", "DPI のトースト", "ジェスチャー・スクロールのトースト"])
         position = next(item for item in nc.MENU_ITEMS if item is not None and item.key == "hint_position")
         self.assertEqual(position.options, (("bottom-right", "右下"), ("top-right", "右上")))
@@ -836,6 +874,82 @@ class DpiText(unittest.TestCase):
     def test_dpi_text(self):
         self.assertEqual(nc.dpi_text(0), "DPI 1")
         self.assertEqual(nc.dpi_text(3), "DPI 4")
+
+
+class BatteryReport(unittest.TestCase):
+    def test_battery_report(self):
+        self.assertEqual(nc.parse_battery_report(bytes([0xA7, 0x30, 0x5C, 0x00])), 92)
+        self.assertEqual(nc.parse_battery_report([0xA7, 0x30, 100]), 100)
+        self.assertEqual(nc.parse_battery_report([0xA7, 0x30, 0]), 0)
+
+    def test_other_reports_are_none(self):
+        for report in ([0xA7, 0x31, 0x5C], [0xA3, 0x01, 0x02, 0x03, 0x5A], [0xA7, 0x24, 0x90, 0x01]):
+            with self.subTest(report=report):
+                self.assertIsNone(nc.parse_battery_report(report))
+
+    def test_out_of_range_or_short_is_none(self):
+        for report in ([0xA7, 0x30, 101], [0xA7, 0x30], [0xA7], []):
+            with self.subTest(report=report):
+                self.assertIsNone(nc.parse_battery_report(report))
+
+    def test_last_battery(self):
+        reports = [[0xA3, 0x01, 0x02, 0x00], [0xA7, 0x30, 90], [0xA7, 0x31, 92], [0xA7, 0x30, 91]]
+        self.assertEqual(nc.last_battery(reports), 91)
+
+    def test_last_battery_without_battery_report(self):
+        self.assertIsNone(nc.last_battery([[0xA3, 0x01, 0x02, 0x00], [0xA7, 0x31, 92]]))
+
+
+class BatteryMeterTest(unittest.TestCase):
+    def feed(self, *values):
+        meter = nc.BatteryMeter()
+        for value in values:
+            meter.add(value)
+        return meter
+
+    def test_empty_is_none(self):
+        self.assertIsNone(nc.BatteryMeter().value)
+
+    def test_minimum(self):
+        self.assertEqual(self.feed(90, 92, 89).value, 89)
+
+    def test_keeps_last_five(self):
+        self.assertEqual(self.feed(10, 10, 10, 90, 91, 92, 90, 91).value, 90)
+
+    def test_jitter_does_not_raise(self):
+        # 揺れで一時的に高い値が届いても、直近 5 回の中に低い値があれば上がらない
+        meter = self.feed(89, 91, 88, 92, 89)
+        self.assertEqual(meter.value, 88)
+        meter.add(93)
+        self.assertEqual(meter.value, 88)
+
+    def test_reset(self):
+        meter = self.feed(90)
+        meter.reset()
+        self.assertIsNone(meter.value)
+
+
+class BatteryLook(unittest.TestCase):
+    def test_text_and_low(self):
+        self.assertEqual(nc.battery_text(92), "92%")
+        self.assertTrue(nc.battery_low(20))
+        self.assertFalse(nc.battery_low(21))
+
+    def test_icon_full_and_half(self):
+        body, nub, fill = nc.battery_icon(10, 20, 100)
+        self.assertEqual(body, (10, 20, nc.BATTERY_ICON_W, nc.BATTERY_ICON_H))
+        self.assertEqual(nub, (10 + nc.BATTERY_ICON_W, 20 + (nc.BATTERY_ICON_H - nc.BATTERY_NUB_H) / 2,
+                               nc.BATTERY_NUB_W, nc.BATTERY_NUB_H))
+        self.assertEqual(fill, (12, 22, nc.BATTERY_ICON_W - 4, nc.BATTERY_ICON_H - 4))
+        self.assertEqual(nc.battery_icon(10, 20, 50)[2][2], (nc.BATTERY_ICON_W - 4) / 2)
+
+    def test_icon_low_values(self):
+        self.assertEqual(nc.battery_icon(0, 0, 0)[2][2], 0)
+        self.assertEqual(nc.battery_icon(0, 0, 1)[2][2], 1)     # 1% でも見えるよう最低 1px 塗る
+
+    def test_block_width(self):
+        self.assertEqual(nc.battery_block_width(30),
+                         nc.BATTERY_ICON_W + nc.BATTERY_NUB_W + nc.BATTERY_GAP + 30)
 
 
 class DurationArg(unittest.TestCase):

@@ -51,8 +51,8 @@ from PyObjCTools import AppHelper
 
 from napepro_common import (
     GESTURE_LAYER, HOVER_POLL, KEYCHRON_VID, MENU_ITEMS, RAW_USAGE_PAGE, SCROLL_LAYER,
-    ConfigError, ConfigWatcher, DeviceState, FrontApp, HintGroup, MenuToggle, ToastGroup, dpi_changed,
-    dpi_text, duration_arg, front_app_label, last_state, load_config, parse_config, pick_raw_device,
+    BatteryMeter, ConfigError, ConfigWatcher, DeviceState, FrontApp, HintGroup, MenuToggle, ToastGroup,
+    dpi_changed, dpi_text, duration_arg, front_app_label, last_battery, last_state, load_config, parse_config, pick_raw_device,
     save_config_value, toast_text,
 )
 from napepro_hud_mac import HintHUD, pointer_location, screen_infos
@@ -352,6 +352,7 @@ class Controller:
         self.toast = toast
         self.hud = hud
         self.duration_override = duration_override
+        self.meter = BatteryMeter()     # バッテリー残量の揺れをならす
 
     def on_connect(self):
         # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
@@ -359,6 +360,8 @@ class Controller:
 
     def on_disconnect(self):
         self.hud.set_layer(None)
+        self.meter.reset()
+        self.hud.set_battery(None)
 
     def on_layer(self, layer):
         if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
@@ -368,6 +371,10 @@ class Controller:
     def on_dpi(self, dpi):
         if self.cfg.show_dpi:
             self.toast.show(dpi_text(dpi))
+
+    def on_battery(self, percent):
+        self.meter.add(percent)
+        self.hud.set_battery(self.meter.value)
 
     def set_value(self, key, value):
         """メニューで選んだ値を layers.json に保存し、すぐに反映する
@@ -446,12 +453,15 @@ def hid_loop(lib, ctl):
             if n == 0:
                 continue
             reports = [buf.raw[:n]]
-            # 直後に連続して来るレポートをまとめ、最後の状態通知（a3）だけ使う
+            # 直後に連続して来るレポートをまとめ、最後の状態通知（a3）と最後の残量（a7 30）だけ使う
             while True:
                 m = lib.hid_read_timeout(dev, buf, len(buf), 25)
                 if m <= 0:
                     break
                 reports.append(buf.raw[:m])
+            battery = last_battery(reports)
+            if battery is not None:
+                AppHelper.callAfter(ctl.on_battery, battery)
             state = last_state(reports)
             if state is None:
                 continue
@@ -470,6 +480,8 @@ def hid_loop(lib, ctl):
 def demo_step(ctl, i):
     """デバイスなしで、ヒントのあるレイヤーを順に切り替える（最後に一度消す）"""
     layers = sorted(ctl.cfg.hints)
+    if ctl.meter.value is None:
+        ctl.on_battery(80)  # デモでも電池の表示を見られるように、仮の残量を渡す（切断のあとも渡し直す）
     if not layers:
         if i == 0:
             print("! 設定に hints がないので、ヒントは表示されません", flush=True)
