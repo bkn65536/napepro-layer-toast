@@ -298,9 +298,9 @@ class Controller:
             # デバイスは変更時しか通知しないので、接続直後はレイヤー 0 にいるものとして扱う
             self.hud.set_layer(0)
         elif kind == "disconnect":
+            self.hud.set_layer(None)
             self.meter.reset()
             self.hud.set_battery(None)
-            self.hud.set_layer(None)
         elif kind == "layer":
             if self.cfg.show_gesture_scroll or value not in (GESTURE_LAYER, SCROLL_LAYER):
                 self.toast.show(toast_text(self.cfg, value))
@@ -430,6 +430,7 @@ def main():
         root.after(DEMO_INTERVAL_MS, demo_step, i + 1)
 
     if args.demo:
+        ctl.handle("battery", 80)  # デモでも電池の表示を見られるように、仮の残量を渡す
         root.after(500, demo_step, 0)
     else:
         threading.Thread(target=hid_loop, args=(q,), daemon=True).start()

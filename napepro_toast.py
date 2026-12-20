@@ -359,9 +359,9 @@ class Controller:
         self.hud.set_layer(0)
 
     def on_disconnect(self):
+        self.hud.set_layer(None)
         self.meter.reset()
         self.hud.set_battery(None)
-        self.hud.set_layer(None)
 
     def on_layer(self, layer):
         if self.cfg.show_gesture_scroll or layer not in (GESTURE_LAYER, SCROLL_LAYER):
@@ -541,6 +541,7 @@ def main():
     actions.status = status  # GC 防止
 
     if args.demo:
+        ctl.on_battery(80)  # デモでも電池の表示を見られるように、仮の残量を渡す
         AppHelper.callLater(0.5, demo_step, ctl, 0)
     else:
         threading.Thread(target=hid_loop, args=(lib, ctl), daemon=True).start()

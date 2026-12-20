@@ -9,7 +9,7 @@ Nape Pro Layer Toast: Windows のヒント窓（簡易描画）
     hud.close()             # 窓を閉じる
     hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
     hud.set_layer(None)     # 消す
-    hud.set_battery(92)       # バッテリー残量（%）。None なら出さない
+    hud.set_battery(92)     #バッテリー残量（%）。None なら出さない
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
 
 窓はマウス操作を下のアプリへ素通しする。ポインタが重なっている間は薄くなり、下の内容が見える
