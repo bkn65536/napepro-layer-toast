@@ -910,14 +910,18 @@ class BatteryMeterTest(unittest.TestCase):
     def test_empty_is_none(self):
         self.assertIsNone(nc.BatteryMeter().value)
 
-    def test_median(self):
-        self.assertEqual(self.feed(90, 92, 89).value, 90)
+    def test_minimum(self):
+        self.assertEqual(self.feed(90, 92, 89).value, 89)
 
     def test_keeps_last_five(self):
-        self.assertEqual(self.feed(10, 10, 10, 90, 91, 92, 90, 91).value, 91)
+        self.assertEqual(self.feed(10, 10, 10, 90, 91, 92, 90, 91).value, 90)
 
-    def test_even_count_uses_lower_middle(self):
-        self.assertEqual(self.feed(90, 92).value, 90)
+    def test_jitter_does_not_raise(self):
+        # 揺れで一時的に高い値が届いても、直近 5 回の中に低い値があれば上がらない
+        meter = self.feed(89, 91, 88, 92, 89)
+        self.assertEqual(meter.value, 88)
+        meter.add(93)
+        self.assertEqual(meter.value, 88)
 
     def test_reset(self):
         meter = self.feed(90)

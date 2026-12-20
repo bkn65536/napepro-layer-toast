@@ -825,7 +825,10 @@ def last_battery(reports) -> Optional[int]:
 
 
 class BatteryMeter:
-    """残量の揺れをならす。直近 BATTERY_SAMPLES 回の中央値（偶数個なら真ん中の2つの小さいほう）"""
+    """残量の揺れをならす。直近 BATTERY_SAMPLES 回の最小値
+
+    充電の目安にするため、揺れで高めに出るより低めに出るほうを選ぶ。
+    """
 
     def __init__(self):
         self._values = []
@@ -839,10 +842,7 @@ class BatteryMeter:
 
     @property
     def value(self) -> Optional[int]:
-        if not self._values:
-            return None
-        ordered = sorted(self._values)
-        return ordered[(len(ordered) - 1) // 2]
+        return min(self._values) if self._values else None
 
 
 def battery_text(percent: int) -> str:

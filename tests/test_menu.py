@@ -247,7 +247,7 @@ class MacBattery(unittest.TestCase):
         ctl = self.make()
         for percent in (90, 92, 89):
             ctl.on_battery(percent)
-        self.assertEqual(self.huds.batteries, [90, 90, 90])
+        self.assertEqual(self.huds.batteries, [90, 90, 89])
 
     def test_disconnect_clears_battery(self):
         ctl = self.make()
@@ -422,7 +422,7 @@ class WinBattery(unittest.TestCase):
         ctl = self.make()
         for percent in (90, 92, 89):
             ctl.handle("battery", percent)
-        self.assertEqual(self.huds.batteries, [90, 90, 90])
+        self.assertEqual(self.huds.batteries, [90, 90, 89])
 
     def test_disconnect_clears_battery(self):
         ctl = self.make()
