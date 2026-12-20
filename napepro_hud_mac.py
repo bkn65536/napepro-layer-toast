@@ -9,6 +9,7 @@ Nape Pro Layer Toast: macOS のヒント窓
     hud.close()             # 窓を閉じる
     hud.set_layer(1)        # レイヤー 1 のヒントを出す。ヒントがなければ消える
     hud.set_layer(None)     # 消す
+    hud.set_battery(92)     # バッテリー残量（%）。None なら出さない
     hud.apply_config(cfg)   # 設定を差し替えて描き直す
 
 窓はマウス操作を下のアプリへ素通しする。ポインタが重なっている間は薄くなり、下の内容が見える
@@ -36,7 +37,11 @@ from AppKit import (
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
 
-from napepro_common import HOVER_POLL, ScreenInfo, hex_to_rgb, hint_view, hover_factor, same_hint_display
+from napepro_common import (
+    BATTERY_GAP, BATTERY_ICON_H, BATTERY_ICON_W, BATTERY_NUB_W, HOVER_POLL, LOW_BATTERY_COLOR, ScreenInfo,
+    battery_block_width, battery_icon, battery_low, battery_text, hex_to_rgb, hint_view, hover_factor,
+    same_hint_display,
+)
 
 SKEW = math.tan(math.radians(9))    # tactical の傾き
 ROW_STAGGER = 0.03                  # 行ごとの滑り込みの遅れ（秒）
@@ -189,9 +194,11 @@ class Style:
     ROW_GAP = 6
     COL_GAP = 12
 
-    def __init__(self, view, opacity):
+    def __init__(self, view, opacity, show_battery=False, battery=None):
         self.view = view
         self.a = opacity
+        self.show_battery = show_battery
+        self.battery = battery      # 残量（%）。分からなければ None。描くたびに読むので、あとから差し替えてよい
         self.tint = rgba(view.color)
         self.keys = [self.key_label(key) for key, _ in view.rows]
         self.acts = [self.act_label(act) for _, act in view.rows]
@@ -218,6 +225,39 @@ class Style:
             self.draw_key(key, self.key_x(i) + dx, y, self.key_ws[i], k)
             act.draw_mid(self.rows_x + self.col1 + self.COL_GAP + dx, y, self.KEY_H, k)
 
+    def battery_width(self, fnt):
+        """電池のアイコンと数字に確保する幅。数字は 100% の幅で取る。show_battery が false なら 0"""
+        if not self.show_battery:
+            return 0.0
+        return battery_block_width(math.ceil(Label("100%", fnt, white(1.0)).width))
+
+    def battery_color(self, normal):
+        """残量の表示の色。少なければ赤"""
+        return rgba(LOW_BATTERY_COLOR) if battery_low(self.battery) else normal
+
+    def draw_battery_icon(self, x, y, color):
+        """本体の左上 (x, y) に電池のアイコンを描く"""
+        body, nub, fill = battery_icon(x, y, self.battery)
+        bx, by, bw, bh = body
+        edge = NSBezierPath.bezierPathWithRect_(NSMakeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1))
+        edge.setLineWidth_(1.0)
+        color.setStroke()
+        edge.stroke()
+        fill_rect(*nub, color)
+        if fill[2] > 0:
+            fill_rect(*fill, color)
+
+    def draw_battery(self, right, mid_y, fnt, color):
+        """確保した幅の右端 right、縦の中心 mid_y に、アイコンと数字を横に並べて描く。残量が分からなければ描かない"""
+        if not self.show_battery or self.battery is None:
+            return
+        color = self.battery_color(color)
+        x = right - self.battery_width(fnt)
+        top = mid_y - BATTERY_ICON_H / 2.0
+        self.draw_battery_icon(x, top, color)
+        Label(battery_text(self.battery), fnt, color).draw_mid(
+            x + BATTERY_ICON_W + BATTERY_NUB_W + BATTERY_GAP, top, BATTERY_ICON_H)
+
 
 class PlainStyle(Style):
     KEY_H, KEY_MIN_W, KEY_PAD_X, ROW_GAP, COL_GAP = 23, 32, 7, 7, 10
@@ -232,10 +272,13 @@ class PlainStyle(Style):
 
     def layout(self):
         self.name = Label(self.view.name, font(12.5, SANS_W6), rgba("#DDE1E4"))
+        self.bat_font = font(12.5, DIN_ALT)
+        bat_w = self.battery_width(self.bat_font)
         self.rows_x = self.PAD_L
         self.rows_y = self.PAD_T + self.NAME_H + 10
-        inner_w = max(self.rows_w, math.ceil(self.name.width) + 1)
-        self.size = (self.PAD_L + inner_w + self.PAD_R, self.rows_y + self.rows_h + self.PAD_B)
+        head_w = math.ceil(self.name.width) + 1 + (16 + bat_w if bat_w else 0)
+        self.inner_w = max(self.rows_w, head_w)
+        self.size = (self.PAD_L + self.inner_w + self.PAD_R, self.rows_y + self.rows_h + self.PAD_B)
 
     def draw(self, progress):
         w, h = self.size
@@ -246,6 +289,7 @@ class PlainStyle(Style):
         edge.setLineWidth_(1.0)
         edge.stroke()
         self.name.draw_mid(self.PAD_L + 1, self.PAD_T, self.NAME_H)
+        self.draw_battery(self.PAD_L + self.inner_w, self.PAD_T + self.NAME_H / 2.0, self.bat_font, rgba("#DDE1E4"))
         self.draw_rows(progress)
 
     def draw_key(self, label, x, y, w, k):
@@ -280,7 +324,9 @@ class TacticalStyle(Style):
     def layout(self):
         self.num = Label(self.view.number, font(50, DIN_COND), self.tint)
         self.name = Label(self.view.name.upper(), font(18, DIN_COND), rgba(PAPER), kern=3.24)
-        head_w = math.ceil(self.num.width) + 10 + math.ceil(self.name.width) + 28
+        self.bat_font = font(15, DIN_COND)
+        bat_w = self.battery_width(self.bat_font)
+        head_w = math.ceil(self.num.width) + 10 + math.ceil(self.name.width) + 28 + (bat_w + 16 if bat_w else 0)
         self.inner_w = max(head_w, self.rows_w)
         self.rows_x = self.PAD_L
         self.rows_y = self.PAD_T + self.HEAD_H + 11
@@ -301,6 +347,7 @@ class TacticalStyle(Style):
         name_x = self.PAD_L + math.ceil(self.num.width) + 10
         self.name.draw(name_x, head_bottom - 7)
         fill_rect(name_x, head_bottom - 1, self.PAD_L + self.inner_w - name_x, 1, white(0.5))
+        self.draw_battery(self.PAD_L + self.inner_w, head_bottom - 7 - self.name.cap / 2.0, self.bat_font, rgba(PAPER))
         self.draw_rows(progress)
         NSGraphicsContext.restoreGraphicsState()
 
@@ -326,6 +373,9 @@ class SumiStyle(Style):
     BG = "#0F0C09"
     GOLD = "#C8A45A"
     IVORY = "#F3EBDA"
+    BATTERY_TOP = 10            # 短冊の下端から電池のアイコンまで
+    BATTERY_TEXT_GAP = 5        # アイコンから数字まで
+    BATTERY_TEXT_H = 13
 
     def key_label(self, text):
         return Label(text, font(12.5, MINCHO), rgba(self.IVORY))
@@ -358,7 +408,10 @@ class SumiStyle(Style):
         text_len = sum(item[2] for item in self.banner_items)
         self.banner_h = self.BANNER_PAD_T + text_len + self.BANNER_PAD_B
 
-        inner_h = max(self.rows_h, self.banner_h - self.PAD_T)
+        self.bat_font = font(13, DIN_COND)
+        battery_h = (self.BATTERY_TOP + BATTERY_ICON_H + self.BATTERY_TEXT_GAP + self.BATTERY_TEXT_H
+                     if self.show_battery else 0)
+        inner_h = max(self.rows_h, self.banner_h + battery_h - self.PAD_T)
         self.rows_x = self.PAD_L
         self.rows_y = self.PAD_T + (inner_h - self.rows_h) / 2.0
         self.banner_x = self.PAD_L + self.rows_w + self.BANNER_GAP
@@ -371,6 +424,7 @@ class SumiStyle(Style):
         line.drawInRect_angle_(NSMakeRect(0, 0, w, 1), 0.0)
         line.drawInRect_angle_(NSMakeRect(0, h - 1, w, 1), 0.0)
         self.draw_banner()
+        self.draw_battery_below_banner()
         self.draw_rows(progress)
 
     def draw_banner(self):
@@ -391,6 +445,17 @@ class SumiStyle(Style):
                 label.draw(0.0, label.cap / 2.0)
                 NSGraphicsContext.restoreGraphicsState()
             y += length
+
+    def draw_battery_below_banner(self):
+        """短冊の下に、アイコンと、その下に数字を、短冊の中心に合わせて描く。残量が分からなければ描かない"""
+        if not self.show_battery or self.battery is None:
+            return
+        color = self.battery_color(rgba(self.IVORY))
+        cx = self.banner_x + self.BANNER_W / 2.0
+        top = self.banner_h + self.BATTERY_TOP
+        self.draw_battery_icon(cx - (BATTERY_ICON_W + BATTERY_NUB_W) / 2.0, top, color)
+        label = Label(battery_text(self.battery), self.bat_font, color)
+        label.draw_mid(cx - label.width / 2.0, top + BATTERY_ICON_H + self.BATTERY_TEXT_GAP, self.BATTERY_TEXT_H)
 
     def draw_key(self, label, x, y, w, k):
         h = self.KEY_H
@@ -427,7 +492,12 @@ class CyberStyle(Style):
         self.tag_num = Label(self.view.number, font(15, DIN_COND), ink, kern=2.7)
         self.tag_name = Label(self.view.name.upper(), font(15, DIN_COND), ink, kern=2.7)
         self.tag_w = 10 + math.ceil(self.tag_num.width) + 9 + math.ceil(self.tag_name.width) + 20
-        self.frame_w = max(self.PAD_L + self.rows_w + self.PAD_R, self.TAG_X + self.tag_w + 24)
+        self.bat_font = font(13, DIN_COND)
+        bat_w = self.battery_width(self.bat_font)
+        widths = [self.PAD_L + self.rows_w + self.PAD_R, self.TAG_X + self.tag_w + 24]
+        if bat_w:
+            widths.append(self.TAG_X + self.tag_w + 16 + bat_w + self.PAD_R)    # タグと重ならないように
+        self.frame_w = max(widths)
         self.frame_h = self.PAD_T + self.rows_h + self.PAD_B
         self.rows_x = self.outset + self.PAD_L
         self.rows_y = self.outset + self.PAD_T
@@ -457,6 +527,7 @@ class CyberStyle(Style):
         polygon([(tx, o), (tx + self.tag_w, o), (tx + self.tag_w - 10, o + th), (tx, o + th)]).fill()
         self.tag_num.draw_mid(tx + 10, o + 1, th)
         self.tag_name.draw_mid(tx + 10 + math.ceil(self.tag_num.width) + 9, o + 1, th)
+        self.draw_battery(o + self.frame_w - self.PAD_R, o + th / 2.0 + 1, self.bat_font, rgba("#EAF4FF"))
         self.draw_rows(progress)
 
     def draw_key(self, label, x, y, w, k):
@@ -501,6 +572,7 @@ class HintHUD:
         self.cfg = cfg
         self.work = work            # 窓を置く作業領域 (x, y, 幅, 高さ)。左下原点の画面座標
         self.layer = None
+        self.battery = None         # バッテリー残量（%）。分からなければ None
         self.style = None
         self._shown = False
         self._anim_start = None     # 滑り込みの開始時刻。None なら静止
@@ -551,6 +623,15 @@ class HintHUD:
         self.layer = layer
         self._refresh()
 
+    def set_battery(self, percent):
+        """残量を覚え、表示中なら描き直す。幅は確保してあるので窓の大きさは変わらず、滑り込みもやり直さない"""
+        if percent == self.battery:
+            return
+        self.battery = percent
+        if self.style is not None:
+            self.style.battery = percent
+            self.canvas.setNeedsDisplay_(True)
+
     def move_to(self, work):
         """別の作業領域へ窓を移す。表示中なら位置だけを変え、滑り込みはやり直さない"""
         self.work = work
@@ -590,7 +671,7 @@ class HintHUD:
             return
         blur = self.cfg.hint_blur
         opacity = self.cfg.hint_opacity * (BLUR_SCRIM if blur else 1.0)
-        self.style = STYLE_CLASSES[self.cfg.hint_style](view, opacity)
+        self.style = STYLE_CLASSES[self.cfg.hint_style](view, opacity, self.cfg.show_battery, self.battery)
         w, h = self.style.size
         w, h = math.ceil(w), math.ceil(h)
 
