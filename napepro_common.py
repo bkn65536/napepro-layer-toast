@@ -19,6 +19,16 @@ from typing import Optional
 KEYCHRON_VID = 0x3434
 RAW_USAGE_PAGE = 0xFF60
 MSG_LAYER = 0xA3
+MSG_BATTERY = 0xA7
+BATTERY_REPORT = 0x30   # a7 30 <残量%> がデバイスから自発的に届く（2026-12-20 の実測）
+BATTERY_SAMPLES = 5     # 残量の揺れをならすのに使う直近の回数
+LOW_BATTERY = 20        # この % 以下なら残量の表示を赤くする
+LOW_BATTERY_COLOR = "#E5484D"
+BATTERY_ICON_W = 22     # 電池のアイコンの本体の幅（端子を除く）
+BATTERY_ICON_H = 11
+BATTERY_NUB_W = 2       # 電池の端子
+BATTERY_NUB_H = 5
+BATTERY_GAP = 5         # アイコンと数字のあいだ
 GESTURE_LAYER = 8   # 内部番号 9 (MO(9))
 SCROLL_LAYER = 9    # 内部番号 10 (MO(10))
 
@@ -61,6 +71,7 @@ class Config:
     show_gesture_scroll: bool = True
     show_dpi: bool = True
     show_hints: bool = True
+    show_battery: bool = True
     duration: float = DEFAULT_DURATION
     hints: dict = field(default_factory=dict)       # 1 -> (("M1", "コピー"), ...)
     hint_style: str = DEFAULT_STYLE
@@ -121,6 +132,7 @@ MENU_ITEMS = (
     MenuChoice("hint_style", "スタイル", tuple((style, style) for style in STYLES)),
     MenuChoice("hint_position", "表示位置", (("bottom-right", "右下"), ("top-right", "右上"))),
     MenuChoice("hint_display", "ヒントを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in HINT_DISPLAYS)),
+    MenuToggle("show_battery", "バッテリー残量"),
     None,
     MenuChoice("toast_display", "トーストを出す画面", tuple((d, DISPLAY_LABELS[d]) for d in TOAST_DISPLAYS)),
     MenuToggle("show_dpi", "DPI のトースト"),
@@ -256,6 +268,11 @@ def parse_config(raw) -> Config:
         warn("show_hints は true か false で書いてください")
         show_hints = True
 
+    show_battery = raw.get("show_battery", True)
+    if not isinstance(show_battery, bool):
+        warn("show_battery は true か false で書いてください")
+        show_battery = True
+
     style = raw.get("hint_style", DEFAULT_STYLE)
     if style not in STYLES:
         warn(f"hint_style {style!r} は使えません（{' / '.join(STYLES)}）")
@@ -302,6 +319,7 @@ def parse_config(raw) -> Config:
         show_gesture_scroll=show_gesture_scroll,
         show_dpi=show_dpi,
         show_hints=show_hints,
+        show_battery=show_battery,
         duration=float(duration),
         hints=_parse_hints(raw["hints"], warn) if "hints" in raw else {},
         hint_style=style,
@@ -776,6 +794,72 @@ def dpi_changed(prev: Optional[DeviceState], cur: DeviceState) -> bool:
 def dpi_text(dpi: int) -> str:
     """DPI 切替トーストの文字列。段階は 0 始まりなので 1 を足して見せる"""
     return f"DPI {dpi + 1}"
+
+
+def parse_battery_report(report) -> Optional[int]:
+    """a7 30 <残量%> のレポートなら残量（0〜100）を返す。それ以外は None"""
+    if len(report) < 3 or report[0] != MSG_BATTERY or report[1] != BATTERY_REPORT:
+        return None
+    percent = report[2]
+    return percent if 0 <= percent <= 100 else None
+
+
+def last_battery(reports) -> Optional[int]:
+    """続けて届いたレポートの中で、最後の残量。残量のレポートがなければ None"""
+    percent = None
+    for report in reports:
+        parsed = parse_battery_report(report)
+        if parsed is not None:
+            percent = parsed
+    return percent
+
+
+class BatteryMeter:
+    """残量の揺れをならす。直近 BATTERY_SAMPLES 回の中央値（偶数個なら真ん中の2つの小さいほう）"""
+
+    def __init__(self):
+        self._values = []
+
+    def add(self, percent):
+        self._values.append(percent)
+        del self._values[:-BATTERY_SAMPLES]
+
+    def reset(self):
+        self._values = []
+
+    @property
+    def value(self) -> Optional[int]:
+        if not self._values:
+            return None
+        ordered = sorted(self._values)
+        return ordered[(len(ordered) - 1) // 2]
+
+
+def battery_text(percent: int) -> str:
+    return f"{percent}%"
+
+
+def battery_low(percent: int) -> bool:
+    return percent <= LOW_BATTERY
+
+
+def battery_icon(x, y, percent: int):
+    """電池のアイコンの (本体の外形, 端子, 中の塗り)。どれも (x, y, 幅, 高さ) で、x, y は本体の左上（y は下向き）
+
+    塗りは本体の内側 2px から、残量の割合だけの幅。0% でなければ最低 1px 塗る。
+    """
+    body = (x, y, BATTERY_ICON_W, BATTERY_ICON_H)
+    nub = (x + BATTERY_ICON_W, y + (BATTERY_ICON_H - BATTERY_NUB_H) / 2, BATTERY_NUB_W, BATTERY_NUB_H)
+    inner_w = BATTERY_ICON_W - 4
+    percent = min(100, max(0, percent))
+    fill_w = 0 if percent == 0 else max(1, inner_w * percent / 100)
+    fill = (x + 2, y + 2, fill_w, BATTERY_ICON_H - 4)
+    return body, nub, fill
+
+
+def battery_block_width(text_width) -> float:
+    """電池のアイコンと数字に確保する幅。text_width は数字（100%）の幅"""
+    return BATTERY_ICON_W + BATTERY_NUB_W + BATTERY_GAP + text_width
 
 
 def duration_arg(text) -> float:
